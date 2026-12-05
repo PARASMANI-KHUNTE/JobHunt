@@ -324,11 +324,57 @@ v1Router.delete('/profile/skills/:id', (req: Request, res: Response) => {
   res.json({ data: { deleted: true } });
 });
 
+function normalizePreferencesInput(raw: any): Record<string, any> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('preferences must be an object');
+  }
+  const out: Record<string, any> = {};
+  if ('target_roles' in raw) {
+    if (!Array.isArray(raw.target_roles) || raw.target_roles.some((v: any) => typeof v !== 'string')) {
+      throw new Error('preferences.target_roles must be an array of strings');
+    }
+    out.target_roles = raw.target_roles.map((v: string) => v.trim()).filter(Boolean);
+  }
+  if ('geographies' in raw) {
+    if (!Array.isArray(raw.geographies) || raw.geographies.some((v: any) => typeof v !== 'string')) {
+      throw new Error('preferences.geographies must be an array of strings');
+    }
+    out.geographies = raw.geographies.map((v: string) => v.trim().toUpperCase()).filter(Boolean);
+  }
+  if ('remote_only' in raw) {
+    if (typeof raw.remote_only !== 'boolean') throw new Error('preferences.remote_only must be a boolean');
+    out.remote_only = raw.remote_only;
+  }
+  if ('minimum_salary' in raw) {
+    const n = Number(raw.minimum_salary);
+    if (!Number.isFinite(n) || n < 0) throw new Error('preferences.minimum_salary must be a non-negative number');
+    out.minimum_salary = n;
+  }
+  if ('salary_currency' in raw) {
+    const c = String(raw.salary_currency || '').toUpperCase();
+    if (c !== 'INR' && c !== 'USD') throw new Error('preferences.salary_currency must be INR or USD');
+    out.salary_currency = c;
+  }
+  if ('maximum_experience' in raw) {
+    const n = Number(raw.maximum_experience);
+    if (!Number.isFinite(n) || n < 0) throw new Error('preferences.maximum_experience must be a non-negative number');
+    out.maximum_experience = n;
+  }
+  if ('telegram_alerts_enabled' in raw) {
+    if (typeof raw.telegram_alerts_enabled !== 'boolean') throw new Error('preferences.telegram_alerts_enabled must be a boolean');
+    out.telegram_alerts_enabled = raw.telegram_alerts_enabled;
+  }
+  if ('telegram_chat_id' in raw) {
+    if (typeof raw.telegram_chat_id !== 'string') throw new Error('preferences.telegram_chat_id must be a string');
+    out.telegram_chat_id = raw.telegram_chat_id.trim();
+  }
+  return out;
+}
+
 v1Router.put('/profile/preferences', (req: Request, res: Response) => {
   try {
-    const updated = dbStore.updateProfile(dbStore.defaultUserId, {
-      preferences: req.body || {},
-    });
+    const preferences = normalizePreferencesInput(req.body || {});
+    const updated = dbStore.updateProfile(dbStore.defaultUserId, { preferences: preferences as any });
     for (const job of dbStore.jobs.values()) {
       if (job.status === 'ACTIVE') {
         dbStore.evaluateAndPersistJob(job.id, updated.id);
