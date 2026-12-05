@@ -114,7 +114,7 @@ export class JobHuntStore {
           geographies: [],
           remote_only: false,
           minimum_salary: 0,
-          salary_currency: 'USD',
+          salary_currency: 'INR',
           maximum_experience: 99,
           telegram_alerts_enabled: false,
           telegram_chat_id: '',

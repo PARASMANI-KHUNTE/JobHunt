@@ -418,27 +418,24 @@ export function evaluateJobAgainstProfile(
   // -------------------------------------------------------------------------
   // Stage 1: Deterministic Hard Filters
   // -------------------------------------------------------------------------
-  const prefs = profile.preferences;
+  const prefsRaw: any = profile.preferences || {};
+  const prefs = {
+    target_roles: Array.isArray(prefsRaw.target_roles) ? prefsRaw.target_roles.map((v: any) => String(v)) : [],
+    geographies: Array.isArray(prefsRaw.geographies) ? prefsRaw.geographies.map((v: any) => String(v)) : [],
+    remote_only: Boolean(prefsRaw.remote_only),
+    minimum_salary: Number.isFinite(Number(prefsRaw.minimum_salary)) ? Number(prefsRaw.minimum_salary) : 0,
+    salary_currency: String(prefsRaw.salary_currency || 'INR').toUpperCase() === 'USD' ? 'USD' : 'INR',
+    maximum_experience: Number.isFinite(Number(prefsRaw.maximum_experience)) ? Number(prefsRaw.maximum_experience) : 99,
+  };
 
-  // 1. Work mode compatibility:
-  // Rule: "Unknown remote policy is not equivalent to remote."
-  // If remote_only is true, ONSITE fails hard filter; UNKNOWN is flagged for REVIEW (or passes hard filter only if not strictly onsite, wait: let's follow spec:
-  // "Unknown remote policy is not equivalent to remote." So if remote_only is true, only REMOTE (or HYBRID in home geography if allowed, wait: if remote_only is true, ONSITE is ineligible, and UNKNOWN is not given full remote score or if strict remote_only, let's check!)
-  // Let's check Section 4 & Phase 5 test rule:
-  // "Unknown work mode is not treated as remote."
-  // When the candidate is not remote-only, any work mode is acceptable.
-  // (CLOSED is a job *status*, not a work mode, so it is not filtered here.)
+  // 1. Work mode compatibility: unknown remote policy is not equivalent to remote.
   const workModeEligible = prefs.remote_only ? job.work_mode === 'REMOTE' : true;
 
-  // 2. Experience compatibility:
-  // Candidate has profile.experience_years and prefs.maximum_experience.
-  // If job.experience_min > prefs.maximum_experience + 1, it fails experience hard filter.
-  const maxAllowedExp = Math.max(profile.experience_years, prefs.maximum_experience ?? 2);
-  const experienceEligible =
-    job.experience_min === null || job.experience_min <= maxAllowedExp;
+  // 2. Experience compatibility.
+  const maxAllowedExp = Math.max(Number(profile.experience_years) || 0, prefs.maximum_experience);
+  const experienceEligible = job.experience_min === null || job.experience_min <= maxAllowedExp;
 
-  // 3. Location / Geography eligibility:
-  // Rule: "Do not silently reject an international role based on location alone. Check whether the role accepts applicants in the candidate's country or supports international remote employment."
+  // 3. Location / geography eligibility.
   const isTargetCountry =
     !job.country_code ||
     prefs.geographies.includes(job.country_code) ||
@@ -501,9 +498,14 @@ export function evaluateJobAgainstProfile(
 
   // 2. Role relevance (0–25)
   let roleRelevanceScore = 10;
-  const exactTargetMatch = prefs.target_roles.some((tr) =>
-    titleLower.includes(tr.toLowerCase().replace('developer', '').trim())
-  );
+  const targetRoles = Array.isArray(prefs?.target_roles) ? prefs.target_roles : [];
+  const exactTargetMatch = targetRoles.some((tr) => {
+    const keyword = String(tr || '')
+      .toLowerCase()
+      .replace(/\b(developer|engineer)\b/g, '')
+      .trim();
+    return keyword.length > 0 && titleLower.includes(keyword);
+  });
   if (exactTargetMatch) {
     roleRelevanceScore = 25;
   } else if (roleEligible) {
