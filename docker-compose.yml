@@ -58,6 +58,7 @@ services:
     environment:
       - NODE_ENV=${NODE_ENV:-production}
       - PORT=3000
+      # NOTE: This API uses an in-memory Map-based store (Issue #7). Data is lost on restart.
       - DATABASE_URL=${DOCKER_DATABASE_URL:-postgresql://${POSTGRES_USER:-jobhunt}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-jobhunt_os}}
       - REDIS_URL=${REDIS_URL:-redis://:${REDIS_PASSWORD}@redis:6379/0}
       - "JWT_SECRET=${JWT_SECRET:?JWT_SECRET must be defined in your environment or .env file}"
