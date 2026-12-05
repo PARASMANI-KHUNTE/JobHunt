@@ -1,3 +1,8 @@
+/**
+ * In-memory data store for development and testing.
+ * Data is lost on API restart — use a PostgreSQL-backed deployment for persistence.
+ * See: https://github.com/PARASMANI-KHUNTE/JobHunt/issues/7
+ */
 import crypto from 'node:crypto';
 import { GoogleGenAI } from '@google/genai';
 import {
@@ -88,6 +93,11 @@ export class JobHuntStore {
     this.ensureBootstrapData();
   }
 
+  /**
+   * In-memory bootstrap: initializes default user/profile with INR salary currency default.
+   * Data lives only in process memory — persists nothing to Postgres on its own.
+   * See: https://github.com/PARASMANI-KHUNTE/JobHunt/issues/7
+   */
   private ensureBootstrapData(): void {
     const now = new Date().toISOString();
     if (!this.users.has(this.defaultUserId)) {
