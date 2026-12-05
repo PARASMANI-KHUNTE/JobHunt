@@ -214,6 +214,56 @@ test('Phase 5: Unknown salary is not treated as zero, unknown work_mode is not r
   assert.equal(evalUnknown.decision, 'REJECTED');
 });
 
+test('Phase 5/6: re-evaluating a changed job recomputes instead of returning stale result', () => {
+  const store = new JobHuntStore();
+  const profile = seedProfileForEval(store);
+  const comp = store.upsertCompanyWithDeduplication({ name: 'Reeval Co', website: 'https://reeval.dev' }).company;
+  const src = store.addJobSource({ companyId: comp.id, sourceType: 'GREENHOUSE', sourceUrl: 'https://boards.greenhouse.io/reeval' });
+  const { job } = store.upsertJobFromSource({
+    company_id: comp.id,
+    source_id: src.id,
+    external_id: 'rv-1',
+    title: 'Backend Engineer',
+    description: 'Node.js, TypeScript, PostgreSQL, Redis. 1-2 years. Remote India.',
+    location: 'Remote India',
+    work_mode: 'REMOTE',
+    employment_type: 'FULL_TIME',
+    salary_min: 1400000,
+    salary_max: 2000000,
+    experience_min: 1,
+    experience_max: 2,
+    apply_url: 'https://boards.greenhouse.io/reeval/1',
+    source_url: src.source_url,
+  });
+
+  const first = store.evaluateAndPersistJob(job.id, profile.id);
+  assert.equal(first.decision, 'QUALIFIED');
+
+  // Change job content materially (role becomes ineligible) and upsert same source/external id.
+  store.upsertJobFromSource({
+    company_id: comp.id,
+    source_id: src.id,
+    external_id: 'rv-1',
+    title: 'Sales Operations Manager',
+    description: 'Salesforce pipeline management, cold calling, quota ownership. No engineering work.',
+    location: 'Remote India',
+    work_mode: 'REMOTE',
+    employment_type: 'FULL_TIME',
+    salary_min: 1400000,
+    salary_max: 2000000,
+    experience_min: 1,
+    experience_max: 2,
+    apply_url: 'https://boards.greenhouse.io/reeval/1',
+    source_url: src.source_url,
+  });
+
+  const second = store.evaluateAndPersistJob(job.id, profile.id);
+  assert.notEqual(second.id, first.id);
+  assert.notEqual(second.job_description_hash, first.job_description_hash);
+  assert.equal(second.decision, 'REJECTED');
+  assert.equal(second.hard_filter_results.role_eligible, false);
+});
+
 test('Phase 6: Qualified job produces exactly one notification (idempotent across repeat runs)', async () => {
   const store = new JobHuntStore();
   const profile = seedProfileForEval(store);

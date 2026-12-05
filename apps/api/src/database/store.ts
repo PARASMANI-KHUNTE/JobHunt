@@ -823,7 +823,8 @@ export class JobHuntStore {
   public evaluateAndPersistJob(
     jobId: string,
     profileId: string = this.defaultProfileId,
-    evaluationVersion = '1.0'
+    evaluationVersion = '1.0',
+    options?: { force?: boolean }
   ): JobEvaluationRecord {
     const job = this.jobs.get(jobId);
     const profile = this.profiles.get(profileId);
@@ -831,14 +832,17 @@ export class JobHuntStore {
       throw new Error('NOT_FOUND: Job or Candidate Profile not found');
     }
 
-    for (const existing of this.evaluations.values()) {
-      if (
-        existing.job_id === jobId &&
-        existing.profile_id === profileId &&
-        existing.profile_version === profile.profile_version &&
-        existing.evaluation_version === evaluationVersion
-      ) {
-        return existing;
+    if (!options?.force) {
+      for (const existing of this.evaluations.values()) {
+        if (
+          existing.job_id === jobId &&
+          existing.profile_id === profileId &&
+          existing.profile_version === profile.profile_version &&
+          existing.evaluation_version === evaluationVersion &&
+          existing.job_description_hash === job.description_hash
+        ) {
+          return existing;
+        }
       }
     }
 
@@ -851,6 +855,7 @@ export class JobHuntStore {
       profile_id: profileId,
       profile_version: profile.profile_version,
       evaluation_version: evaluationVersion,
+      job_description_hash: job.description_hash,
       score: result.score,
       decision: result.decision,
       score_breakdown: result.score_breakdown,
@@ -1280,7 +1285,7 @@ export class JobHuntStore {
       } else if (agentName === 'job-hunter') {
         output = await this.executeJobHunterAgent(inputPayload.source_id, Boolean(inputPayload.live_network));
       } else if (agentName === 'job-evaluator') {
-        output = await this.executeJobEvaluatorAgent(inputPayload.job_id);
+        output = await this.executeJobEvaluatorAgent(inputPayload.job_id, false, Boolean(inputPayload.force));
       } else if (agentName === 'contact-finder') {
         output = this.executeContactFinderAgent(inputPayload.company_id);
       } else if (agentName === 'outreach-assistant') {
@@ -1587,7 +1592,8 @@ export class JobHuntStore {
 
   private async executeJobEvaluatorAgent(
     targetJobId?: string,
-    useLlmEnrichment = false
+    useLlmEnrichment = false,
+    force = false
   ): Promise<Record<string, any>> {
     const jobsToEval = targetJobId
       ? [this.jobs.get(targetJobId)].filter(Boolean) as JobRecord[]
@@ -1600,7 +1606,7 @@ export class JobHuntStore {
     const ai = useLlmEnrichment ? getGeminiClient() : null;
 
     for (const jb of jobsToEval) {
-      const evalRec = this.evaluateAndPersistJob(jb.id, this.defaultProfileId);
+      const evalRec = this.evaluateAndPersistJob(jb.id, this.defaultProfileId, '1.0', { force });
 
       if (ai && evalRec.decision === 'QUALIFIED') {
         try {
