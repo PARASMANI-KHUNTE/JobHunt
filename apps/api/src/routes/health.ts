@@ -5,6 +5,26 @@ export const healthRouter = Router();
 
 const startTime = Date.now();
 
+function sanitizeConnectionTarget(raw: string | undefined): { configured: boolean; host: string | null; port: number | null; scheme: string | null } {
+  if (!raw) {
+    return { configured: false, host: null, port: null, scheme: null };
+  }
+
+  try {
+    const url = new URL(raw);
+    const port = url.port ? Number(url.port) : null;
+    return {
+      configured: true,
+      host: url.hostname || null,
+      port: Number.isFinite(port) ? port : null,
+      scheme: url.protocol ? url.protocol.replace(/:$/, '') : null,
+    };
+  } catch {
+    // Non-URL target (e.g. sqlite path or malformed string): never echo raw value.
+    return { configured: true, host: null, port: null, scheme: 'unknown' };
+  }
+}
+
 function getRuntimeEnv(): Record<string, string | undefined> {
   return process.env.NODE_ENV === 'production'
     ? process.env
@@ -73,8 +93,8 @@ healthRouter.get('/v1/system/status', (req: Request, res: Response) => {
       port: envData?.PORT || 3000,
       log_level: envData?.LOG_LEVEL || 'info',
       app_url: envData?.APP_URL || 'http://localhost:3000',
-      database_target: process.env.DATABASE_URL || envData?.DATABASE_URL || 'postgresql://localhost:5432/jobhunt_os',
-      redis_target: process.env.REDIS_URL || envData?.REDIS_URL || 'redis://localhost:6379/0',
+      database: sanitizeConnectionTarget(process.env.DATABASE_URL || envData?.DATABASE_URL),
+      redis: sanitizeConnectionTarget(process.env.REDIS_URL || envData?.REDIS_URL),
     },
     runtime_integration: {
       api_crm_engine: 'implemented (in-memory deterministic store with API v1)',
