@@ -805,11 +805,22 @@ v1Router.patch('/outreach/drafts/:id', (req: Request, res: Response) => {
     return sendError(res, 400, 'IMMUTABLE_DRAFT', 'Cannot edit a draft that has already been sent');
   }
   const { subject, body, status } = req.body || {};
+  const contentChanged = subject !== undefined || body !== undefined;
+
+  // Editing an approved draft invalidates prior approval.
+  const nextStatus =
+    status === 'DISCARDED'
+      ? ('DISCARDED' as const)
+      : contentChanged && draft.status === 'APPROVED'
+      ? ('PENDING_APPROVAL' as const)
+      : draft.status;
+
   const updated = {
     ...draft,
     ...(subject !== undefined ? { subject: String(subject) } : {}),
     ...(body !== undefined ? { body: String(body) } : {}),
-    ...(status === 'DISCARDED' ? { status: 'DISCARDED' as const } : {}),
+    status: nextStatus,
+    approved_at: nextStatus === 'PENDING_APPROVAL' ? null : draft.approved_at,
     updated_at: new Date().toISOString(),
   };
   dbStore.outreachDrafts.set(updated.id, updated);
