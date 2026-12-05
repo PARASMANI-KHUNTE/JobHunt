@@ -90,6 +90,15 @@ function inferExperienceRange(description: string, title: string): { min: number
 /**
  * Fetches and normalizes live job postings from authorized public Greenhouse, Ashby, or Lever endpoints.
  */
+function hostMatches(url: string, domain: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host === domain || host.endsWith(`.${domain}`);
+  } catch {
+    return false;
+  }
+}
+
 export async function fetchLiveJobsFromAts(
   atsProvider: string,
   sourceUrl: string,
@@ -104,7 +113,7 @@ export async function fetchLiveJobsFromAts(
   const timeout = setTimeout(() => controller.abort(), 8000);
 
   try {
-    if (atsProvider === 'GREENHOUSE' || sourceUrl.includes('greenhouse.io')) {
+    if (atsProvider === 'GREENHOUSE' || hostMatches(sourceUrl, 'greenhouse.io')) {
       const fetchUrl = sourceUrl.includes('content=true')
         ? sourceUrl
         : `${sourceUrl}${sourceUrl.includes('?') ? '&' : '?'}content=true`;
@@ -161,7 +170,7 @@ export async function fetchLiveJobsFromAts(
       };
     }
 
-    if (atsProvider === 'ASHBY' || sourceUrl.includes('ashbyhq.com')) {
+    if (atsProvider === 'ASHBY' || hostMatches(sourceUrl, 'ashbyhq.com')) {
       const res = await fetch(sourceUrl, { signal: controller.signal });
       if (!res.ok) {
         return { jobs: [], live: false, error: `Ashby HTTP ${res.status}` };
@@ -212,7 +221,7 @@ export async function fetchLiveJobsFromAts(
       };
     }
 
-    if (atsProvider === 'LEVER' || sourceUrl.includes('lever.co')) {
+    if (atsProvider === 'LEVER' || hostMatches(sourceUrl, 'lever.co')) {
       const res = await fetch(sourceUrl, { signal: controller.signal });
       if (!res.ok) {
         return { jobs: [], live: false, error: `Lever HTTP ${res.status}` };
