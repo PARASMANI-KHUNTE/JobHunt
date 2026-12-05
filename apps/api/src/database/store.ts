@@ -37,7 +37,7 @@ import {
   sanitizeUntrustedText,
   getCompanyCareerPage,
 } from '../services/coreEngine.ts';
-import { fetchLiveJobsFromAts } from '../services/atsLiveAdapter.ts';
+import { fetchLiveJobsFromAts, probeLiveCompanyAts } from '../services/atsLiveAdapter.ts';
 import {
   buildMailClientLinks,
   dispatchApprovedEmail,
@@ -1281,7 +1281,7 @@ export class JobHuntStore {
       if (agentName === 'funding-scout') {
         output = this.executeFundingScoutAgent(inputPayload);
       } else if (agentName === 'company-investigator') {
-        output = this.executeCompanyInvestigatorAgent(inputPayload.company_id);
+        output = await this.executeCompanyInvestigatorAgent(inputPayload.company_id);
       } else if (agentName === 'job-hunter') {
         output = await this.executeJobHunterAgent(inputPayload.source_id, Boolean(inputPayload.live_network));
       } else if (agentName === 'job-evaluator') {
@@ -1292,7 +1292,7 @@ export class JobHuntStore {
         output = await this.executeOutreachAssistantAgent(inputPayload);
       } else if (agentName === 'full-pipeline') {
         const s1 = this.executeFundingScoutAgent(inputPayload);
-        const s2 = this.executeCompanyInvestigatorAgent();
+        const s2 = await this.executeCompanyInvestigatorAgent();
         const s3 = await this.executeJobHunterAgent(undefined, Boolean(inputPayload.live_network));
         const s4 = await this.executeJobEvaluatorAgent();
         const s5 = this.executeContactFinderAgent();
@@ -1394,7 +1394,7 @@ export class JobHuntStore {
     };
   }
 
-  private executeCompanyInvestigatorAgent(targetCompanyId?: string): Record<string, any> {
+  private async executeCompanyInvestigatorAgent(targetCompanyId?: string): Promise<Record<string, any>> {
     const companiesToInvestigate = targetCompanyId
       ? [this.companies.get(targetCompanyId)].filter(Boolean) as CompanyRecord[]
       : Array.from(this.companies.values());
@@ -1410,24 +1410,64 @@ export class JobHuntStore {
         const parsed = new URL(url.startsWith('http') ? url : `https://${url}`);
         const ignored = new Set([
           'v1', 'v0', 'boards', 'postings', 'jobs', 'job-board', 'posting-api', 'embed', 'departments',
+          'careers', 'career', 'openings', 'opening', 'apply',
         ]);
-        const parts = parsed.pathname.split('/').filter(Boolean).filter((p) => !ignored.has(p));
-        return parts[parts.length - 1] || null;
+        const parts = parsed.pathname.split('/').filter(Boolean).filter((p) => !ignored.has(p.toLowerCase()));
+        // Use the first meaningful segment as the company/board slug (not the last,
+        // which may be a job UUID on multi-segment ATS URLs).
+        return parts[0] || null;
       } catch {
         return null;
       }
     };
 
     for (const comp of companiesToInvestigate) {
+      let existingCareer = comp.metadata?.career_page || null;
+      let isGuessedCareer = typeof existingCareer === 'string' && /\/careers?\/?$/i.test(existingCareer);
+      let knownAtsApiUrl = typeof comp.metadata?.ats_api_url === 'string' ? comp.metadata.ats_api_url : null;
+
+      // If ATS is unknown and no probed API URL is stored, probe public boards by slug.
+      // This enables full-pipeline (which does not go through the investigate route)
+      // to discover real ATS sources instead of leaving companies at UNKNOWN.
+      const preDetectedAts: AtsProvider =
+        detectAtsProviderFromUrl(knownAtsApiUrl) !== 'UNKNOWN'
+          ? detectAtsProviderFromUrl(knownAtsApiUrl)
+          : comp.metadata?.ats_provider && comp.metadata.ats_provider !== 'UNKNOWN'
+          ? comp.metadata.ats_provider
+          : 'UNKNOWN';
+      const isTestDomain = Boolean(comp.domain && comp.domain.endsWith('.example.com'));
+      if (preDetectedAts === 'UNKNOWN' && !knownAtsApiUrl && !isTestDomain) {
+        const slug = comp.normalized_name || comp.domain?.split('.')[0] || '';
+        try {
+          const probed = await probeLiveCompanyAts(slug);
+          if (probed) {
+            knownAtsApiUrl = probed.apiUrl;
+            comp.metadata = {
+              ...comp.metadata,
+              ats_provider: probed.atsProvider,
+              ats_api_url: probed.apiUrl,
+              career_page: !existingCareer || isGuessedCareer ? probed.careerUrl : existingCareer,
+            };
+            // Refresh derived values after probe so a real ATS career URL is not overwritten by the guessed /careers fallback.
+            existingCareer = comp.metadata?.career_page || null;
+            isGuessedCareer = typeof existingCareer === 'string' && /\/careers?\/?$/i.test(existingCareer);
+          }
+        } catch {
+          // Probe miss — fall back to URL-based detection.
+        }
+      }
+
       const careerUrl =
-        getCompanyCareerPage(comp) ||
+        (!isGuessedCareer ? getCompanyCareerPage(comp) : null) ||
         (comp.website ? `${comp.website.replace(/\/$/, '')}/careers` : null);
 
       // Detect the ATS from any known URL we hold, rather than assuming
       // Greenhouse. An unknown ATS means we register NO source (never invent a
       // board URL that does not exist).
       const detectedAts: AtsProvider =
-        detectAtsProviderFromUrl(careerUrl) !== 'UNKNOWN'
+        detectAtsProviderFromUrl(knownAtsApiUrl) !== 'UNKNOWN'
+          ? detectAtsProviderFromUrl(knownAtsApiUrl)
+          : detectAtsProviderFromUrl(careerUrl) !== 'UNKNOWN'
           ? detectAtsProviderFromUrl(careerUrl)
           : detectAtsProviderFromUrl(comp.website) !== 'UNKNOWN'
           ? detectAtsProviderFromUrl(comp.website)
@@ -1435,7 +1475,11 @@ export class JobHuntStore {
           ? comp.metadata.ats_provider
           : 'UNKNOWN';
 
-      const boardSlug = extractAtsSlug(comp.metadata?.career_page) || comp.normalized_name || 'company';
+      const boardSlug =
+        extractAtsSlug(knownAtsApiUrl) ||
+        extractAtsSlug(comp.metadata?.career_page) ||
+        comp.normalized_name ||
+        'company';
 
       comp.investigation_status = 'COMPLETED';
       comp.last_researched_at = new Date().toISOString();
@@ -1450,7 +1494,9 @@ export class JobHuntStore {
       const hasSource = Array.from(this.jobSources.values()).some((s) => s.company_id === comp.id);
       if (!hasSource && detectedAts !== 'UNKNOWN') {
         const apiUrl =
-          detectedAts === 'GREENHOUSE'
+          knownAtsApiUrl && detectAtsProviderFromUrl(knownAtsApiUrl) === detectedAts
+            ? knownAtsApiUrl
+            : detectedAts === 'GREENHOUSE'
             ? `https://boards-api.greenhouse.io/v1/boards/${boardSlug}/jobs`
             : detectedAts === 'ASHBY'
             ? `https://api.ashbyhq.com/posting-api/job-board/${boardSlug}`
