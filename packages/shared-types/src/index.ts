@@ -182,6 +182,7 @@ export interface JobEvaluationRecord {
   profile_id: string;
   profile_version: number;
   evaluation_version: string;
+  job_description_hash: string;
   score: number;
   decision: EvaluationDecision;
   score_breakdown: {

@@ -674,7 +674,8 @@ v1Router.post('/jobs/:id/evaluate', async (req: Request, res: Response) => {
   try {
     const job = dbStore.jobs.get(req.params.id);
     if (!job) return sendError(res, 404, 'NOT_FOUND', 'Job not found');
-    const run = await dbStore.triggerAgentRun('job-evaluator', { job_id: job.id });
+    const force = req.body?.force === true;
+    const run = await dbStore.triggerAgentRun('job-evaluator', { job_id: job.id, force });
     const evaluation = dbStore.getLatestEvaluationForJob(job.id);
     res.status(202).json({
       data: {
