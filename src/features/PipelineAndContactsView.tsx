@@ -132,6 +132,14 @@ export const PipelineAndContactsView: React.FC<PipelineAndContactsProps> = ({
     setFeedback(null);
     setErrorMsg(null);
     try {
+      // Flush unsaved edits before approval so approval applies to what the user sees.
+      if (
+        selectedDraft &&
+        selectedDraft.id === draftId &&
+        (selectedDraft.subject !== editSubject || selectedDraft.body !== editBody)
+      ) {
+        await onUpdateDraft(draftId, editSubject, editBody);
+      }
       await onApproveDraft(draftId);
       setFeedback(
         'Draft explicitly approved by user. You can now click "Step 2: Explicit Send", "Open in Gmail", or "Open Mail App".'
@@ -557,8 +565,7 @@ export const PipelineAndContactsView: React.FC<PipelineAndContactsProps> = ({
                     </tr>
                   ) : (
                     contacts.map((ct) => {
-                      const companyJob =
-                        jobs.find((j) => j.company_id === ct.company_id) || jobs[0];
+                      const companyJob = jobs.find((j) => j.company_id === ct.company_id);
                       return (
                       <tr key={ct.id} className="hover:bg-slate-800/30">
                         <td className="py-3 px-4">
@@ -608,7 +615,7 @@ export const PipelineAndContactsView: React.FC<PipelineAndContactsProps> = ({
                           )}
                         </td>
                         <td className="py-3 px-4 text-right">
-                          {companyJob && (
+                          {companyJob ? (
                             <button
                               type="button"
                               disabled={busy || creatingDraftFor === ct.id}
@@ -622,6 +629,10 @@ export const PipelineAndContactsView: React.FC<PipelineAndContactsProps> = ({
                               )}
                               <span>Generate Draft</span>
                             </button>
+                          ) : (
+                            <span className="text-[11px] text-slate-500" title="No discovered job for this company yet">
+                              No matching job
+                            </span>
                           )}
                         </td>
                       </tr>
@@ -872,7 +883,7 @@ export const PipelineAndContactsView: React.FC<PipelineAndContactsProps> = ({
                           </button>
                         )}
 
-                        {selectedDraft.status === 'PENDING_APPROVAL' && (
+                        {(selectedDraft.status === 'PENDING_APPROVAL' || selectedDraft.status === 'FAILED') && (
                           <button
                             type="button"
                             disabled={busy}

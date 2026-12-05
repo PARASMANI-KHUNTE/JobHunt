@@ -1031,6 +1031,9 @@ export class JobHuntStore {
     if (draft.status === 'SENT') {
       throw new Error('INVALID_STATE: Draft has already been sent');
     }
+    if (draft.status === 'DISCARDED') {
+      throw new Error('INVALID_STATE: Discarded drafts cannot be approved; create a new draft instead');
+    }
 
     const updated: OutreachDraftRecord = {
       ...draft,
@@ -1042,17 +1045,17 @@ export class JobHuntStore {
     return updated;
   }
 
-  public sendApprovedOutreachDraft(
+  public async sendApprovedOutreachDraft(
     draftId: string,
     idempotencyKey?: string,
     forceSendUnverified = false
-  ): {
+  ): Promise<{
     draft: OutreachDraftRecord;
     duplicate: boolean;
     mailto_url?: string;
     gmail_compose_url?: string;
     delivery_note?: string;
-  } {
+  }> {
     if (idempotencyKey && this.sentIdempotencyKeys.has(idempotencyKey)) {
       const existingDraftId = this.sentIdempotencyKeys.get(idempotencyKey)!;
       const existingDraft = this.outreachDrafts.get(existingDraftId)!;
@@ -1111,35 +1114,46 @@ export class JobHuntStore {
     };
 
     this.outreachDrafts.set(draftId, updated);
+
+    let deliveryNote =
+      (process.env.RESEND_API_KEY || process.env.SENDGRID_API_KEY || process.env.SMTP_WEBHOOK_URL)
+        ? 'Dispatched via configured live email API provider.'
+        : 'Recorded in CRM Outbox. You can also click "Open in Gmail" or "Open Mail App" to send directly from your email client.';
+
+    // Dispatch via configured provider when present. Await so provider failures
+    // do not leave the draft falsely marked as SENT.
+    if (process.env.NODE_ENV !== 'test') {
+      try {
+        const res = await dispatchApprovedEmail({
+          to: contact.email,
+          subject: draft.subject,
+          body: draft.body,
+          idempotencyKey,
+        });
+        updated.provider_message_id = res.provider_message_id;
+        updated.updated_at = new Date().toISOString();
+        this.outreachDrafts.set(draftId, { ...updated });
+        deliveryNote = res.note || deliveryNote;
+      } catch (err: any) {
+        const failed: OutreachDraftRecord = {
+          ...updated,
+          status: 'FAILED',
+          updated_at: new Date().toISOString(),
+        };
+        this.outreachDrafts.set(draftId, failed);
+        throw new Error(`OUTREACH_SEND_FAILED: ${err?.message || 'Email provider dispatch failed'}`);
+      }
+    }
+
     if (idempotencyKey) {
       this.sentIdempotencyKeys.set(idempotencyKey, draftId);
     }
 
-    // Background dispatch: trigger real provider dispatch asynchronously if configured
-    if (process.env.NODE_ENV !== 'test') {
-      void dispatchApprovedEmail({
-        to: contact.email,
-        subject: draft.subject,
-        body: draft.body,
-        idempotencyKey,
-      })
-        .then((res) => {
-          updated.provider_message_id = res.provider_message_id;
-          this.outreachDrafts.set(draftId, updated);
-        })
-        .catch((err) => {
-          console.error('[Outreach Mailer Error]:', err.message);
-        });
-    }
-
     return {
-      draft: updated,
+      draft: this.outreachDrafts.get(draftId) || updated,
       duplicate: false,
       ...links,
-      delivery_note:
-        process.env.RESEND_API_KEY || process.env.SENDGRID_API_KEY
-          ? 'Dispatched via configured live email API provider.'
-          : 'Recorded in CRM Outbox. You can also click "Open in Gmail" or "Open Mail App" to send directly from your email client.',
+      delivery_note: deliveryNote,
     };
   }
 

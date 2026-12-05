@@ -292,7 +292,7 @@ test('Phase 6: Qualified job produces exactly one notification (idempotent acros
   assert.equal(countAfter, countBefore);
 });
 
-test('Phase 7 & 8: Outreach draft is created as PENDING_APPROVAL, blocks unapproved send, and blocks unverified recipient', () => {
+test('Phase 7 & 8: Outreach draft is created as PENDING_APPROVAL, blocks unapproved send, and blocks unverified recipient', async () => {
   const store = new JobHuntStore();
   const profile = seedProfileForEval(store);
   const comp = store.upsertCompanyWithDeduplication({ name: 'LinearFlow', website: 'https://linearflow.io' }).company;
@@ -325,17 +325,17 @@ test('Phase 7 & 8: Outreach draft is created as PENDING_APPROVAL, blocks unappro
   });
   assert.equal(draft.status, 'PENDING_APPROVAL');
 
-  assert.throws(() => { store.sendApprovedOutreachDraft(draft.id, 'idem-send-1'); }, /APPROVAL_REQUIRED/);
+  await assert.rejects(() => store.sendApprovedOutreachDraft(draft.id, 'idem-send-1'), /APPROVAL_REQUIRED/);
   const approved = store.approveOutreachDraft(draft.id);
   assert.equal(approved.status, 'APPROVED');
   assert.ok(approved.approved_at);
 
-  const sentResult = store.sendApprovedOutreachDraft(draft.id, 'idem-send-1');
+  const sentResult = await store.sendApprovedOutreachDraft(draft.id, 'idem-send-1');
   assert.equal(sentResult.duplicate, false);
   assert.equal(sentResult.draft.status, 'SENT');
   assert.ok(sentResult.draft.provider_message_id);
 
-  const replayResult = store.sendApprovedOutreachDraft(draft.id, 'idem-send-1');
+  const replayResult = await store.sendApprovedOutreachDraft(draft.id, 'idem-send-1');
   assert.equal(replayResult.duplicate, true);
 
   const unverifiedContact = store.addContact({
@@ -352,7 +352,13 @@ test('Phase 7 & 8: Outreach draft is created as PENDING_APPROVAL, blocks unappro
     profile_id: profile.id,
   });
   store.approveOutreachDraft(draftUnverified.id);
-  assert.throws(() => { store.sendApprovedOutreachDraft(draftUnverified.id); }, /UNVERIFIED_RECIPIENT/);
+  await assert.rejects(() => store.sendApprovedOutreachDraft(draftUnverified.id), /UNVERIFIED_RECIPIENT/);
+
+  // Discarded drafts cannot be approved.
+  const draftToDiscard = store.createOutreachDraft({ contact_id: verifiedContact.id, job_id: job.id, profile_id: profile.id });
+  const discarded = { ...draftToDiscard, status: 'DISCARDED' as const, updated_at: new Date().toISOString() };
+  store.outreachDrafts.set(discarded.id, discarded);
+  assert.throws(() => store.approveOutreachDraft(discarded.id), /Discarded drafts cannot be approved/);
 });
 
 test('Phase 9: Application status changes record immutable history events and validate transitions', () => {
