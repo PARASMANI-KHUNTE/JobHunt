@@ -513,10 +513,14 @@ v1Router.post('/companies/:id/investigate', async (req: Request, res: Response) 
       const slug = company.normalized_name || company.domain?.split('.')[0] || '';
       const probed = await probeLiveCompanyAts(slug);
       if (probed) {
+        const existingCareer = company.metadata?.career_page || null;
+        const isGuessedCareer =
+          typeof existingCareer === 'string' && /\/careers?\/?$/i.test(existingCareer);
         company.metadata = {
           ...company.metadata,
           ats_provider: probed.atsProvider,
-          career_page: company.metadata?.career_page || probed.careerUrl,
+          ats_api_url: probed.apiUrl,
+          career_page: !existingCareer || isGuessedCareer ? probed.careerUrl : existingCareer,
         };
         dbStore.companies.set(company.id, company);
       }
