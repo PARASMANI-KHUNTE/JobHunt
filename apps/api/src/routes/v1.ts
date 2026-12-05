@@ -34,9 +34,17 @@ function sendError(
 // ============================================================================
 
 v1Router.post('/auth/login', (req: Request, res: Response) => {
+  // Dev-only login stub: only active when NODE_ENV !== production.
+  // In production, clients must present a valid JWT via the Authorization Bearer header.
+  const isDev = process.env.NODE_ENV !== 'production';
+  if (!isDev) {
+    return res.status(403).json({
+      error: { code: 'AUTH_REQUIRED', message: 'Authentication endpoint disabled in production. Use a signed JWT.' },
+    });
+  }
   const email = typeof req.body?.email === 'string' ? req.body.email : '';
   const profile = dbStore.getProfile();
-  const sessionToken = `session_${crypto.randomBytes(24).toString('hex')}`;
+  const sessionToken = 'dev-session-token';
   res.json({
     data: {
       user: {
@@ -51,9 +59,16 @@ v1Router.post('/auth/login', (req: Request, res: Response) => {
 });
 
 v1Router.post('/auth/register', (req: Request, res: Response) => {
-  // TODO: Persist registered user into database store with hashed password
+  // Dev-only registration stub: only active when NODE_ENV !== production.
+  // In production, user accounts must be managed through an identity provider.
+  const isDev = process.env.NODE_ENV !== 'production';
+  if (!isDev) {
+    return res.status(403).json({
+      error: { code: 'AUTH_REQUIRED', message: 'Registration endpoint disabled in production. Use an identity provider.' },
+    });
+  }
   const email = typeof req.body?.email === 'string' ? req.body.email : '';
-  const sessionToken = `session_${crypto.randomBytes(24).toString('hex')}`;
+  const sessionToken = 'dev-session-token';
   res.status(201).json({
     data: {
       id: dbStore.defaultUserId,
@@ -64,7 +79,14 @@ v1Router.post('/auth/register', (req: Request, res: Response) => {
   });
 });
 
-v1Router.post('/auth/logout', (_req: Request, res: Response) => {
+v1Router.post('/auth/logout', (req: Request, res: Response) => {
+  // Dev-only logout stub.
+  const isDev = process.env.NODE_ENV !== 'production';
+  if (!isDev) {
+    return res.status(403).json({
+      error: { code: 'AUTH_REQUIRED', message: 'Logout endpoint disabled in production. Use JWT-based auth flow.' },
+    });
+  }
   res.json({ data: { logged_out: true } });
 });
 
