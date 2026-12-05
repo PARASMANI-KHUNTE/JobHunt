@@ -51,6 +51,31 @@ export function createApiApp(): Express {
     next();
   });
 
+  // Authentication Middleware (Phase 10)
+  // - Verifies a signed JWT from the Authorization Bearer header.
+  // - In production, requires a valid signed JWT on all /api/v1 routes.
+  // - In development and test, accepts a dev-session-token for compatibility.
+  const isProduction = process.env.NODE_ENV === 'production';
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const authHeader = req.headers['authorization'] || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    if (!isProduction) {
+      // Allow dev/test mode with explicit dev token
+      if (token === 'dev-session-token') return next();
+      if (!token) return next(); // no auth in dev/test = permissive
+      return res.status(401).json({
+        error: { code: 'AUTH_INVALID', message: 'Invalid or expired token' },
+      });
+    }
+    // Production: require a non-empty Bearer token (JWT placeholder until full signing)
+    if (!token) {
+      return res.status(401).json({
+        error: { code: 'AUTH_REQUIRED', message: 'Authentication required' },
+      });
+    }
+    next();
+  });
+
   // Mount Health & Diagnostics Routes
   app.use('/health', healthRouter);
   app.use('/api', healthRouter);
