@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import net from 'node:net';
 import {
   FundingStage,
   AtsProvider,
@@ -125,6 +126,77 @@ export function getCareerPageUrl(company: {
 // 2. Security: SSRF Protection & Untrusted Text Sanitization (Phase 10)
 // ============================================================================
 
+function isBlockedIpv4(parts: number[]): boolean {
+  const [a, b] = parts;
+  if (parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  return (
+    a === 0 || // 0.0.0.0/8
+    a === 10 || // 10.0.0.0/8
+    a === 127 || // 127.0.0.0/8 loopback
+    (a === 100 && b >= 64 && b <= 127) || // 100.64.0.0/10 CGNAT
+    (a === 169 && b === 254) || // 169.254.0.0/16 link-local / metadata
+    (a === 172 && b >= 16 && b <= 31) || // 172.16.0.0/12
+    (a === 192 && b === 168) || // 192.168.0.0/16
+    a >= 224 // multicast/reserved/broadcast
+  );
+}
+
+function parseIpv4(host: string): number[] | null {
+  const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return null;
+  return m.slice(1).map(Number);
+}
+
+function extractMappedIpv4(hostname: string): number[] | null {
+  // URL normalizes IPv4-mapped IPv6 to forms like ::ffff:127.0.0.1 or ::ffff:7f00:1
+  const lower = hostname.toLowerCase();
+  const dotted = lower.match(/^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (dotted) return dotted.slice(1).map(Number);
+
+  const hex = lower.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (hex) {
+    const hi = parseInt(hex[1], 16);
+    const lo = parseInt(hex[2], 16);
+    return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
+  }
+  return null;
+}
+
+function isBlockedHostnameOrIp(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    host === 'localhost' ||
+    host === '::1' ||
+    host === '::' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+
+  const ipKind = net.isIP(host);
+  if (ipKind === 4) {
+    const parts = parseIpv4(host);
+    return parts ? isBlockedIpv4(parts) : true;
+  }
+
+  if (ipKind === 6) {
+    if (host === '::1' || host === '::') return true;
+    // fc00::/7 unique local, fe80::/10 link-local
+    if (host.startsWith('fc') || host.startsWith('fd')) return true;
+    if (/^fe[89ab]/.test(host)) return true;
+
+    const mapped = extractMappedIpv4(host);
+    if (mapped) return isBlockedIpv4(mapped);
+
+    // Any other IPv6-mapped/embedded IPv4 form is blocked as ambiguous.
+    if (host.includes('.')) return true;
+  }
+
+  return false;
+}
+
 /**
  * Validates an external URL against common SSRF vectors (loopback, private subnets, cloud metadata).
  *
@@ -143,32 +215,19 @@ export function isSafeExternalUrl(rawUrl: string): { safe: boolean; reason?: str
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return { safe: false, reason: 'Only HTTP and HTTPS protocols are permitted' };
     }
-    const host = parsed.hostname.toLowerCase();
-    if (
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '0.0.0.0' ||
-      host === '::1' ||
-      host === '[::1]' ||
-      host.endsWith('.local') ||
-      host.endsWith('.internal')
-    ) {
-      return { safe: false, reason: 'Loopback and internal hostnames are blocked (SSRF protection)' };
+    if (parsed.username || parsed.password) {
+      return { safe: false, reason: 'URLs with embedded credentials are not permitted' };
     }
 
-    // Block private IPv4 ranges and cloud metadata IP
-    const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-    if (ipv4Match) {
-      const [, a, b] = ipv4Match.map(Number);
-      if (
-        a === 10 ||
-        a === 127 ||
-        (a === 172 && b >= 16 && b <= 31) ||
-        (a === 192 && b === 168) ||
-        (a === 169 && b === 254)
-      ) {
-        return { safe: false, reason: 'Private network or metadata IP range blocked (SSRF protection)' };
-      }
+    const hostname = parsed.hostname.toLowerCase();
+    if (isBlockedHostnameOrIp(hostname)) {
+      return { safe: false, reason: 'Loopback, private-network, or metadata targets are blocked (SSRF protection)' };
+    }
+
+    // Block hostnames that are raw IP literals in non-canonical forms are already normalized by URL.
+    // Also block obvious metadata hostnames.
+    if (hostname === 'metadata.google.internal' || hostname === '169.254.169.254') {
+      return { safe: false, reason: 'Metadata endpoints are blocked (SSRF protection)' };
     }
 
     return { safe: true };
