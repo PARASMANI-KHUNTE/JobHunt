@@ -43,6 +43,7 @@ import {
   getCompanyCareerPage,
 } from '../services/coreEngine.ts';
 import { fetchLiveJobsFromAts, probeLiveCompanyAts } from '../services/atsLiveAdapter.ts';
+import { fetchLiveFundingFeeds } from '../services/fundingFeedAdapter.ts';
 import {
   buildMailClientLinks,
   dispatchApprovedEmail,
@@ -1330,7 +1331,7 @@ export class JobHuntStore {
       let output: Record<string, any> = {};
 
       if (agentName === 'funding-scout') {
-        output = this.executeFundingScoutAgent(inputPayload);
+        output = await this.executeFundingScoutAgent(inputPayload);
       } else if (agentName === 'company-investigator') {
         output = await this.executeCompanyInvestigatorAgent(inputPayload.company_id);
       } else if (agentName === 'job-hunter') {
@@ -1342,7 +1343,7 @@ export class JobHuntStore {
       } else if (agentName === 'outreach-assistant') {
         output = await this.executeOutreachAssistantAgent(inputPayload);
       } else if (agentName === 'full-pipeline') {
-        const s1 = this.executeFundingScoutAgent(inputPayload);
+        const s1 = await this.executeFundingScoutAgent(inputPayload);
         const s2 = await this.executeCompanyInvestigatorAgent();
         const s3 = await this.executeJobHunterAgent(undefined, Boolean(inputPayload.live_network));
         const s4 = await this.executeJobEvaluatorAgent();
@@ -1379,9 +1380,27 @@ export class JobHuntStore {
     }
   }
 
-  private executeFundingScoutAgent(payload: Record<string, any> = {}): Record<string, any> {
+  private async executeFundingScoutAgent(
+    payload: Record<string, any> = {}
+  ): Promise<Record<string, any>> {
     const inputCompanies = Array.isArray(payload.companies) ? payload.companies : [];
-    const discoveredCatalog = inputCompanies
+    const shouldFetchFeeds =
+      payload.skip_live_feeds !== true &&
+      (payload.fetch_live_feeds === true || inputCompanies.length === 0);
+
+    let sourcesChecked = 0;
+    const feedErrors: string[] = [];
+    const feedSignals: any[] = [];
+    if (shouldFetchFeeds) {
+      const feedResult = await fetchLiveFundingFeeds(
+        Array.isArray(payload.feed_urls) ? payload.feed_urls : undefined
+      );
+      sourcesChecked = feedResult.sourcesChecked;
+      feedErrors.push(...feedResult.errors);
+      feedSignals.push(...feedResult.signals);
+    }
+
+    const discoveredCatalog = [...inputCompanies, ...feedSignals]
       .filter((item: any) => item && typeof item.name === 'string' && item.name.trim())
       .map((item: any) => ({
         name: String(item.name),
@@ -1392,7 +1411,7 @@ export class JobHuntStore {
         country_code: item.country_code ?? null,
         headquarters: item.headquarters ?? null,
         industry: item.industry ?? null,
-        description: item.description ?? null,
+        description: item.description ?? item.summary ?? null,
         employee_count: typeof item.employee_count === 'number' ? item.employee_count : null,
         round_type: normalizeFundingStage(item.round_type || item.stage || 'UNKNOWN'),
         amount: typeof item.amount === 'number' ? item.amount : null,
@@ -1438,10 +1457,63 @@ export class JobHuntStore {
     }
 
     return {
-      sources_checked: 0,
+      sources_checked: sourcesChecked,
       companies_processed: discoveredCatalog.length,
       new_companies_created: newCompanies,
       new_funding_rounds_recorded: newRounds,
+      ...(feedErrors.length > 0 ? { feed_errors: feedErrors } : {}),
+    };
+  }
+
+  public sweepDueFollowUpReminders(nowIso = new Date().toISOString()): {
+    due_count: number;
+    reminders_created: number;
+    due_application_ids: string[];
+  } {
+    const nowMs = Date.parse(nowIso);
+    const activeStatuses = new Set(['APPLIED', 'SHORTLISTED', 'INTERVIEWING']);
+    const dueIds: string[] = [];
+    let remindersCreated = 0;
+
+    const profile = this.getProfile(this.defaultUserId);
+    const telegramEnabled = Boolean(
+      profile.preferences?.telegram_alerts_enabled && profile.preferences?.telegram_chat_id
+    );
+
+    for (const app of this.applications.values()) {
+      if (!app.follow_up_at || !activeStatuses.has(app.status)) continue;
+      const dueMs = Date.parse(app.follow_up_at);
+      if (Number.isNaN(dueMs) || dueMs > nowMs) continue;
+
+      dueIds.push(app.id);
+      const job = this.jobs.get(app.job_id);
+      const company = job ? this.companies.get(job.company_id) : null;
+      const dateTag = app.follow_up_at.slice(0, 10);
+      const refId = `${app.id}:${dateTag}`;
+      const title = `Follow-up due: ${company?.name || 'Company'} — ${job?.title || 'Application'}`;
+      const message = `Scheduled follow-up (${dateTag}) is due for your ${app.status} application.`;
+
+      const { created } = this.createIdempotentNotification({
+        user_id: this.defaultUserId,
+        type: 'FOLLOW_UP_DUE',
+        title,
+        message,
+        reference_type: 'APPLICATION_FOLLOW_UP',
+        reference_id: refId,
+        delivery_channel: 'IN_APP',
+      });
+      if (created) {
+        remindersCreated++;
+        if (telegramEnabled) {
+          void dispatchTelegramNotification(title, message).catch(() => {});
+        }
+      }
+    }
+
+    return {
+      due_count: dueIds.length,
+      reminders_created: remindersCreated,
+      due_application_ids: dueIds,
     };
   }
 

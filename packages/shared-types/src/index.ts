@@ -294,10 +294,10 @@ export interface AgentRunRecord {
 export interface NotificationRecord {
   id: string;
   user_id: string;
-  type: 'QUALIFIED_JOB' | 'OUTREACH_READY' | 'SOURCE_ALERT' | 'SYSTEM';
+  type: 'QUALIFIED_JOB' | 'OUTREACH_READY' | 'SOURCE_ALERT' | 'FOLLOW_UP_DUE' | 'SYSTEM';
   title: string;
   message: string;
-  reference_type: 'JOB' | 'COMPANY' | 'DRAFT' | 'SOURCE';
+  reference_type: 'JOB' | 'COMPANY' | 'DRAFT' | 'SOURCE' | 'APPLICATION_FOLLOW_UP';
   reference_id: string;
   delivery_channel: 'IN_APP' | 'TELEGRAM';
   delivery_status: 'DELIVERED' | 'PENDING' | 'FAILED';

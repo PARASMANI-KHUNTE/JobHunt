@@ -21,6 +21,7 @@ from src.celery_app.tasks import (  # noqa: E402
     job_evaluator,
     contact_finder,
     outreach_assistant,
+    follow_up_reminder_sweep,
     full_pipeline,
 )
 
@@ -44,6 +45,7 @@ class TestCeleryTasks(unittest.TestCase):
         beat = celery_app.conf.beat_schedule or {}
         self.assertIn("funding-scout-daily", beat)
         self.assertIn("job-hunter-frequent", beat)
+        self.assertIn("follow-up-reminder-sweep", beat)
 
     def test_funding_scout_and_job_evaluator_tasks_run_synchronously(self):
         scout_res = funding_scout.run(
@@ -84,9 +86,24 @@ class TestCeleryTasks(unittest.TestCase):
             job_evaluator,
             contact_finder,
             outreach_assistant,
+            follow_up_reminder_sweep,
             full_pipeline,
         ):
             self.assertTrue(callable(task_fn.run))
+
+    def test_follow_up_reminder_sweep_task(self):
+        res = follow_up_reminder_sweep.run(
+            {
+                "now_iso": "2026-11-10T00:00:00Z",
+                "applications": [
+                    {"id": "a1", "status": "APPLIED", "follow_up_at": "2026-11-09T00:00:00Z"},
+                    {"id": "a2", "status": "REJECTED", "follow_up_at": "2026-11-09T00:00:00Z"},
+                    {"id": "a3", "status": "INTERVIEWING", "follow_up_at": "2026-11-12T00:00:00Z"},
+                ],
+            }
+        )
+        self.assertEqual(res["output"]["due_count"], 1)
+        self.assertEqual(res["output"]["due_application_ids"], ["a1"])
 
 
 if __name__ == "__main__":

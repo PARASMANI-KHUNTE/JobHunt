@@ -997,11 +997,17 @@ v1Router.post('/applications/:id/follow-up', (req: Request, res: Response) => {
   res.json({ data: app });
 });
 
+v1Router.post('/applications/follow-ups/sweep', (_req: Request, res: Response) => {
+  const result = dbStore.sweepDueFollowUpReminders();
+  res.json({ data: result });
+});
+
 // ============================================================================
 // 6.6 Dashboard, Agents and Source Monitoring
 // ============================================================================
 
 v1Router.get('/dashboard/overview', (_req: Request, res: Response) => {
+  dbStore.sweepDueFollowUpReminders();
   const companies = Array.from(dbStore.companies.values());
   const verifiedCompanies = companies.filter((c) => c.metadata?.verified_identity);
   const sources = Array.from(dbStore.jobSources.values());

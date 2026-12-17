@@ -32,6 +32,7 @@ def get_celery_app() -> Celery:
             "agents.job_evaluator": {"queue": "job-evaluation"},
             "agents.contact_finder": {"queue": "contact-research"},
             "agents.outreach_assistant": {"queue": "outreach-generation"},
+            "agents.follow_up_reminder_sweep": {"queue": "agent-orchestration"},
             "agents.full_pipeline": {"queue": "agent-orchestration"},
         },
         beat_schedule={
@@ -49,6 +50,11 @@ def get_celery_app() -> Celery:
                 "task": "agents.company_investigator",
                 "schedule": 60 * 60 * 6,
                 "kwargs": {"payload": {"trigger": "beat", "cadence": "6h"}},
+            },
+            "follow-up-reminder-sweep": {
+                "task": "agents.follow_up_reminder_sweep",
+                "schedule": 60 * 15,
+                "kwargs": {"payload": {"trigger": "beat", "cadence": "15m"}},
             },
         },
     )
