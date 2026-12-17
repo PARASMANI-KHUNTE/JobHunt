@@ -2,6 +2,7 @@ import express, { Express, Request, Response, NextFunction } from 'express';
 import crypto from 'node:crypto';
 import { healthRouter } from './routes/health.ts';
 import { v1Router } from './routes/v1.ts';
+import { verifyJwtHs256 } from './services/jwt.ts';
 
 export function createApiApp(): Express {
   const app = express();
@@ -67,12 +68,25 @@ export function createApiApp(): Express {
         error: { code: 'AUTH_INVALID', message: 'Invalid or expired token' },
       });
     }
-    // Production: require a non-empty Bearer token (JWT placeholder until full signing)
+    // Production: require a valid HS256 JWT signed with JWT_SECRET
     if (!token) {
       return res.status(401).json({
         error: { code: 'AUTH_REQUIRED', message: 'Authentication required' },
       });
     }
+    const jwtSecret = process.env.JWT_SECRET;
+    if (!jwtSecret || jwtSecret.trim().length < 32) {
+      return res.status(500).json({
+        error: { code: 'AUTH_MISCONFIGURED', message: 'Server JWT secret is not configured' },
+      });
+    }
+    const verified = verifyJwtHs256(token, jwtSecret);
+    if (!verified.valid) {
+      return res.status(401).json({
+        error: { code: 'AUTH_INVALID', message: 'Invalid or expired token' },
+      });
+    }
+    (req as any).auth = verified.payload;
     next();
   });
 
