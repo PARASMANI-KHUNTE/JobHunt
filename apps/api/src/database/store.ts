@@ -1553,6 +1553,8 @@ export class JobHuntStore {
             ? `https://api.ashbyhq.com/posting-api/job-board/${boardSlug}`
             : detectedAts === 'LEVER'
             ? `https://api.lever.co/v0/postings/${boardSlug}`
+            : detectedAts === 'WORKABLE'
+            ? `https://apply.workable.com/api/v3/accounts/${boardSlug}/jobs`
             : null;
 
         if (apiUrl) {

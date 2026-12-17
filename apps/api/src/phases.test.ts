@@ -11,6 +11,11 @@ import {
   getCompanyCareerPage,
 } from './services/coreEngine.ts';
 import { createApiApp } from './app.ts';
+import {
+  extractJsonLdJobPostings,
+  fetchLiveJobsFromAts,
+  normalizeEmploymentType,
+} from './services/atsLiveAdapter.ts';
 
 function seedProfileForEval(store: JobHuntStore) {
   const profile = store.updateProfile(store.defaultUserId, {
@@ -452,5 +457,81 @@ test('End-to-End API Integration: Full discovery pipeline -> jobs -> overview me
     assert.ok(dashJson.data.metrics.verified_companies_count >= 1);
   } finally {
     server.close();
+  }
+});
+
+test('Phase 4B: JSON-LD JobPosting extractor and employment_type normalization', () => {
+  assert.equal(normalizeEmploymentType('Full-Time'), 'FULL_TIME');
+  assert.equal(normalizeEmploymentType('Contractor'), 'CONTRACT');
+  assert.equal(normalizeEmploymentType('Summer Internship'), 'INTERNSHIP');
+
+  const html = `
+    <html><head>
+      <script type="application/ld+json">
+        {
+          "@context": "https://schema.org",
+          "@type": "JobPosting",
+          "title": "Senior Backend Engineer",
+          "description": "<p>Build APIs with TypeScript, Node.js, and PostgreSQL.</p>",
+          "employmentType": "CONTRACTOR",
+          "jobLocationType": "TELECOMMUTE",
+          "jobLocation": {
+            "@type": "Place",
+            "address": { "addressLocality": "Bengaluru", "addressCountry": "IN" }
+          },
+          "baseSalary": {
+            "currency": "INR",
+            "value": { "minValue": 1800000, "maxValue": 2400000 }
+          },
+          "datePosted": "2026-11-20",
+          "url": "https://acme.example.com/jobs/be-1"
+        }
+      </script>
+    </head></html>
+  `;
+  const jobs = extractJsonLdJobPostings(html, 'https://acme.example.com/careers');
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].title, 'Senior Backend Engineer');
+  assert.equal(jobs[0].employment_type, 'CONTRACT');
+  assert.equal(jobs[0].work_mode, 'REMOTE');
+  assert.equal(jobs[0].country_code, 'IN');
+  assert.equal(jobs[0].salary_max, 2400000);
+});
+
+test('Phase 4C: Workable v3 adapter ingests jobs and preserves employment_type', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        results: [
+          {
+            id: 'wk-101',
+            shortcode: 'ABC123',
+            title: 'Platform Engineer',
+            description: 'Node.js, TypeScript, Docker, Kubernetes',
+            remote: true,
+            type: 'full',
+            location: { city: 'San Francisco', country: 'United States', countryCode: 'US' },
+            published: '2026-11-22T00:00:00Z',
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )) as typeof fetch;
+
+  try {
+    const res = await fetchLiveJobsFromAts(
+      'WORKABLE',
+      'https://apply.workable.com/api/v3/accounts/acme/jobs'
+    );
+    assert.equal(res.live, true);
+    assert.equal(res.jobs.length, 1);
+    assert.equal(res.jobs[0].external_id, 'workable-ABC123');
+    assert.equal(res.jobs[0].employment_type, 'FULL_TIME');
+    assert.equal(res.jobs[0].work_mode, 'REMOTE');
+    assert.equal(res.jobs[0].country_code, 'US');
+    assert.equal(res.jobs[0].apply_url, 'https://apply.workable.com/acme/j/ABC123/');
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });
