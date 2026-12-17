@@ -40,6 +40,8 @@ export function createApiApp(): Express {
   app.use('/api/v1/auth', authRateLimiter);
   app.use('/api/v1/profile/resume/parse', heavyOpRateLimiter);
   app.use('/api/v1/jobs/poll-live', heavyOpRateLimiter);
+  app.use('/api/v1/jobs/discover', heavyOpRateLimiter);
+  app.use('/api/v1/jobs/:id/apply-bot', heavyOpRateLimiter);
   app.use('/api/v1/agents/run', heavyOpRateLimiter);
 
   // Correlation Request ID and Structured Logging Middleware (Phase 10)

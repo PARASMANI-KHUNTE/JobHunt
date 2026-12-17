@@ -41,9 +41,17 @@ import {
   validateApplicationStatusTransition,
   sanitizeUntrustedText,
   getCompanyCareerPage,
+  isSafeExternalUrl,
+  safeFetch,
 } from '../services/coreEngine.ts';
 import { fetchLiveJobsFromAts, probeLiveCompanyAts } from '../services/atsLiveAdapter.ts';
 import { fetchLiveFundingFeeds } from '../services/fundingFeedAdapter.ts';
+import {
+  scrapeCustomCareerUrl,
+  scrapePublicJobBoards,
+  type DiscoveredBoardJob,
+  type JobBoardName,
+} from '../services/jobBoardScraper.ts';
 import {
   buildMailClientLinks,
   dispatchApprovedEmail,
@@ -1873,6 +1881,322 @@ export class JobHuntStore {
       draft_id: draft.id,
       status: draft.status,
       subject: draft.subject,
+    };
+  }
+
+  // ==========================================================================
+  // Web Scraping Discovery, Profile-Filtered Apply Links & Apply Bot Workflow
+  // ==========================================================================
+
+  public async discoverAndFilterJobs(options: {
+    query?: string;
+    boards?: JobBoardName[];
+    careerUrls?: string[];
+    maxPerBoard?: number;
+  } = {}): Promise<{
+    query: string;
+    boards_checked: number;
+    scraped_count: number;
+    new_jobs_count: number;
+    qualified_count: number;
+    review_count: number;
+    rejected_count: number;
+    qualified_links: Array<{
+      job_id: string;
+      title: string;
+      company_name: string;
+      score: number;
+      decision: string;
+      apply_url: string | null;
+    }>;
+    errors: string[];
+  }> {
+    const profile = this.getProfile(this.defaultUserId);
+    const defaultQuery =
+      profile.preferences?.target_roles?.[0] || profile.headline || 'software engineer';
+    const query = (options.query || defaultQuery).trim();
+
+    const boardRes = await scrapePublicJobBoards({
+      query,
+      boards: options.boards,
+      maxPerBoard: options.maxPerBoard || 8,
+    });
+
+    const allDiscovered: DiscoveredBoardJob[] = [...boardRes.discovered];
+    const errors = [...boardRes.errors];
+
+    if (Array.isArray(options.careerUrls)) {
+      for (const rawUrl of options.careerUrls) {
+        const customRes = await scrapeCustomCareerUrl(rawUrl, options.maxPerBoard || 10);
+        if (customRes.error) errors.push(`${rawUrl}: ${customRes.error}`);
+        allDiscovered.push(...customRes.discovered);
+      }
+    }
+
+    let newJobsCount = 0;
+    let qualifiedCount = 0;
+    let reviewCount = 0;
+    let rejectedCount = 0;
+    const qualifiedLinks: Array<{
+      job_id: string;
+      title: string;
+      company_name: string;
+      score: number;
+      decision: string;
+      apply_url: string | null;
+    }> = [];
+
+    for (const item of allDiscovered) {
+      const { company } = this.upsertCompanyWithDeduplication({
+        name: item.company_name,
+        website: item.company_website,
+        career_page: item.job.source_url,
+        ats_provider: 'OTHER',
+        source_evidence_url: item.job.source_url,
+      });
+
+      let source = Array.from(this.jobSources.values()).find(
+        (s) => s.company_id === company.id && s.source_url === item.job.source_url
+      );
+      if (!source) {
+        source = this.addJobSource({
+          companyId: company.id,
+          sourceType: 'OTHER',
+          sourceUrl: item.job.source_url,
+        });
+      }
+
+      const { job, outcome } = this.upsertJobFromSource({
+        company_id: company.id,
+        source_id: source.id,
+        external_id: item.job.external_id,
+        title: item.job.title,
+        description: item.job.description,
+        location: item.job.location,
+        country_code: item.job.country_code,
+        work_mode: item.job.work_mode,
+        employment_type: item.job.employment_type,
+        salary_min: item.job.salary_min,
+        salary_max: item.job.salary_max,
+        salary_currency: item.job.salary_currency,
+        experience_min: item.job.experience_min,
+        experience_max: item.job.experience_max,
+        posted_at: item.job.posted_at,
+        apply_url: item.job.apply_url,
+        source_url: item.job.source_url,
+        raw_data: item.job.raw_data,
+      });
+      if (outcome === 'NEW') newJobsCount++;
+
+      const evaluation = this.evaluateAndPersistJob(job.id, profile.id);
+      if (evaluation.decision === 'QUALIFIED') {
+        qualifiedCount++;
+        qualifiedLinks.push({
+          job_id: job.id,
+          title: job.title,
+          company_name: company.name,
+          score: evaluation.score,
+          decision: evaluation.decision,
+          apply_url: job.apply_url,
+        });
+      } else if (evaluation.decision === 'REVIEW') {
+        reviewCount++;
+      } else {
+        rejectedCount++;
+      }
+    }
+
+    qualifiedLinks.sort((a, b) => b.score - a.score);
+
+    return {
+      query,
+      boards_checked: boardRes.boards_checked,
+      scraped_count: allDiscovered.length,
+      new_jobs_count: newJobsCount,
+      qualified_count: qualifiedCount,
+      review_count: reviewCount,
+      rejected_count: rejectedCount,
+      qualified_links: qualifiedLinks,
+      errors,
+    };
+  }
+
+  public getQualifiedApplyLinks(decisionFilter: 'QUALIFIED' | 'REVIEW' | 'ALL_ELIGIBLE' = 'QUALIFIED') {
+    const allowed =
+      decisionFilter === 'ALL_ELIGIBLE'
+        ? new Set(['QUALIFIED', 'REVIEW'])
+        : new Set([decisionFilter]);
+
+    const results: Array<{
+      job_id: string;
+      title: string;
+      company_name: string;
+      score: number;
+      decision: string;
+      work_mode: string;
+      location: string;
+      matched_skills: string[];
+      missing_skills: string[];
+      apply_url: string | null;
+    }> = [];
+
+    for (const job of this.jobs.values()) {
+      if (job.status !== 'ACTIVE') continue;
+      const evaluation = this.getLatestEvaluationForJob(job.id);
+      if (!evaluation || !allowed.has(evaluation.decision)) continue;
+      const company = this.companies.get(job.company_id);
+      const applyUrl = job.apply_url || getCompanyCareerPage(company);
+      results.push({
+        job_id: job.id,
+        title: job.title,
+        company_name: company?.name || 'Company',
+        score: evaluation.score,
+        decision: evaluation.decision,
+        work_mode: job.work_mode,
+        location: job.location || 'Unspecified',
+        matched_skills: evaluation.matched_skills,
+        missing_skills: evaluation.missing_skills,
+        apply_url: applyUrl,
+      });
+    }
+
+    return results.sort((a, b) => b.score - a.score);
+  }
+
+  public async runApplyBotForJob(
+    jobId: string,
+    options: {
+      mode?: 'PREFILL' | 'SUBMIT';
+      markApplied?: boolean;
+      followUpDays?: number;
+      notes?: string;
+    } = {}
+  ): Promise<{
+    application: ApplicationRecord;
+    bot_status: 'SUBMITTED_VIA_BOT' | 'READY_FOR_ONE_CLICK_APPLY' | 'MARKED_APPLIED';
+    apply_url: string | null;
+    prefilled_packet: {
+      full_name: string;
+      email: string;
+      headline: string;
+      experience_years: number;
+      resume_url: string | null;
+      matched_skills: string[];
+      cover_note: string;
+    };
+    contacts_found: number;
+    outreach_draft: OutreachDraftRecord | null;
+    follow_up_at: string;
+  }> {
+    const job = this.jobs.get(jobId);
+    if (!job) throw new Error('NOT_FOUND: Job not found');
+    const company = this.companies.get(job.company_id);
+    const profile = this.getProfile(this.defaultUserId);
+    const user = this.users.get(this.defaultUserId);
+    const evaluation = this.evaluateAndPersistJob(job.id, profile.id);
+    const skills = this.getSkills(profile.id).map((s) => s.skill_name);
+    const matchedSkills = evaluation.matched_skills.length > 0 ? evaluation.matched_skills : skills.slice(0, 5);
+    const applyUrl = job.apply_url || getCompanyCareerPage(company);
+
+    const coverNote = `Hi ${company?.name || 'Team'}, I am applying for ${job.title}. I bring ${profile.experience_years} years of experience with ${matchedSkills.join(', ')}.`;
+    const prefilledPacket = {
+      full_name: profile.full_name,
+      email: user?.email || 'candidate@example.com',
+      headline: profile.headline,
+      experience_years: profile.experience_years,
+      resume_url: profile.resume_url,
+      matched_skills: matchedSkills,
+      cover_note: coverNote,
+    };
+
+    const followUpDays = Math.max(1, Math.min(30, options.followUpDays || 5));
+    const followUpAt = new Date(Date.now() + followUpDays * 24 * 60 * 60 * 1000).toISOString();
+
+    let app = Array.from(this.applications.values()).find((a) => a.job_id === job.id);
+    if (!app) {
+      app = this.createApplication({
+        jobId: job.id,
+        profileId: profile.id,
+        status: 'SAVED',
+        notes: options.notes || 'Prepared via Apply Bot',
+        followUpAt,
+      });
+    } else {
+      app.follow_up_at = followUpAt;
+      app.updated_at = new Date().toISOString();
+      this.applications.set(app.id, app);
+    }
+
+    let botStatus: 'SUBMITTED_VIA_BOT' | 'READY_FOR_ONE_CLICK_APPLY' | 'MARKED_APPLIED' =
+      'READY_FOR_ONE_CLICK_APPLY';
+
+    const webhookUrl = process.env.APPLY_BOT_WEBHOOK_URL;
+    if (options.mode === 'SUBMIT' && webhookUrl && isSafeExternalUrl(webhookUrl).safe) {
+      try {
+        const botRes = await safeFetch(webhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            job_id: job.id,
+            apply_url: applyUrl,
+            candidate: prefilledPacket,
+          }),
+        });
+        if (botRes.ok) {
+          botStatus = 'SUBMITTED_VIA_BOT';
+        }
+      } catch {
+        // Fall back to ready-for-one-click-apply when external runner is unavailable
+      }
+    } else if (options.markApplied) {
+      botStatus = 'MARKED_APPLIED';
+    }
+
+    const targetStatus: ApplicationStatus =
+      botStatus === 'SUBMITTED_VIA_BOT' || botStatus === 'MARKED_APPLIED'
+        ? 'APPLIED'
+        : 'READY_TO_APPLY';
+
+    if (app.status !== targetStatus) {
+      const updated = this.updateApplicationStatus(
+        app.id,
+        targetStatus,
+        botStatus === 'SUBMITTED_VIA_BOT'
+          ? `Submitted via Apply Bot (${applyUrl || 'ATS'})`
+          : botStatus === 'MARKED_APPLIED'
+          ? `Applied via direct link (${applyUrl || 'ATS'})`
+          : `Prefilled application packet ready for ${applyUrl || 'ATS'}`
+      );
+      app = updated.application;
+    }
+
+    // Trigger downstream workflow: Contact Finder + Outreach Draft
+    const contactRes = this.executeContactFinderAgent(company?.id);
+    const companyContacts = Array.from(this.contacts.values()).filter(
+      (c) => c.company_id === job.company_id
+    );
+    let outreachDraft: OutreachDraftRecord | null = null;
+    if (companyContacts.length > 0) {
+      const existingDraft = Array.from(this.outreachDrafts.values()).find(
+        (d) => d.job_id === job.id && d.contact_id === companyContacts[0].id
+      );
+      outreachDraft =
+        existingDraft ||
+        this.createOutreachDraft({
+          contact_id: companyContacts[0].id,
+          job_id: job.id,
+          profile_id: profile.id,
+        });
+    }
+
+    return {
+      application: app,
+      bot_status: botStatus,
+      apply_url: applyUrl,
+      prefilled_packet: prefilledPacket,
+      contacts_found: Number(contactRes.new_contacts_found || companyContacts.length),
+      outreach_draft: outreachDraft,
+      follow_up_at: followUpAt,
     };
   }
 }
