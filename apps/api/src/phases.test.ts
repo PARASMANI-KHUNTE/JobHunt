@@ -684,3 +684,35 @@ test('Phase 10C: safeFetch blocks HTTP redirects to internal/metadata endpoints'
     globalThis.fetch = originalFetch;
   }
 });
+
+test('Phase 10D: Rate limiter enforces 429 on heavy endpoints when limit is exceeded', async () => {
+  const prevMax = process.env.RATE_LIMIT_HEAVY_MAX;
+  process.env.RATE_LIMIT_HEAVY_MAX = '2';
+
+  const app = createApiApp();
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const port = (server.address() as AddressInfo).port;
+
+  try {
+    const reqInit = {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Jane Doe\njane@example.com\nNode.js' }),
+    };
+    const r1 = await fetch(`http://127.0.0.1:${port}/api/v1/profile/resume/parse`, reqInit);
+    const r2 = await fetch(`http://127.0.0.1:${port}/api/v1/profile/resume/parse`, reqInit);
+    const r3 = await fetch(`http://127.0.0.1:${port}/api/v1/profile/resume/parse`, reqInit);
+    assert.equal(r1.status, 200);
+    assert.equal(r2.status, 200);
+    assert.equal(r3.status, 429);
+    assert.ok(r3.headers.get('retry-after'));
+  } finally {
+    server.close();
+    if (prevMax === undefined) {
+      delete process.env.RATE_LIMIT_HEAVY_MAX;
+    } else {
+      process.env.RATE_LIMIT_HEAVY_MAX = prevMax;
+    }
+  }
+});
