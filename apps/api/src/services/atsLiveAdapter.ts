@@ -101,6 +101,118 @@ function hostMatches(url: string, domain: string): boolean {
 
 const MAX_DESCRIPTION_CHARS = 16000;
 
+export function normalizeEmploymentType(
+  raw: unknown
+): LiveFetchedJob['employment_type'] {
+  const val = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  if (!val) return 'FULL_TIME';
+  if (val.includes('intern')) return 'INTERNSHIP';
+  if (val.includes('contract') || val.includes('freelance') || val.includes('temp')) return 'CONTRACT';
+  if (val.includes('part')) return 'PART_TIME';
+  if (val.includes('full') || val === 'permanent') return 'FULL_TIME';
+  return 'UNKNOWN';
+}
+
+function formatWorkableLocation(loc: any): string {
+  if (!loc) return 'Remote';
+  if (typeof loc === 'string') return loc.trim() || 'Remote';
+  const parts = [loc.city, loc.region, loc.country].filter(Boolean);
+  return parts.length > 0 ? parts.join(', ') : 'Remote';
+}
+
+export function extractJsonLdJobPostings(
+  html: string,
+  sourceUrl: string,
+  maxJobs = 8
+): LiveFetchedJob[] {
+  const scriptRegex = /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  const postings: any[] = [];
+  let match: RegExpExecArray | null;
+
+  const collectPostings = (node: any) => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      node.forEach(collectPostings);
+      return;
+    }
+    if (Array.isArray(node['@graph'])) {
+      node['@graph'].forEach(collectPostings);
+    }
+    const typeVal = node['@type'];
+    const isJobPosting =
+      typeVal === 'JobPosting' ||
+      (Array.isArray(typeVal) && typeVal.includes('JobPosting'));
+    if (isJobPosting) {
+      postings.push(node);
+    }
+  };
+
+  while ((match = scriptRegex.exec(html)) !== null) {
+    const rawJson = match[1]?.trim();
+    if (!rawJson) continue;
+    try {
+      const parsed = JSON.parse(rawJson);
+      collectPostings(parsed);
+    } catch {
+      // Ignore malformed JSON-LD blocks on external pages
+    }
+  }
+
+  return postings.slice(0, maxJobs).map((p, idx) => {
+    const decodedDesc = decodeHtmlEntities(String(p.description || p.title || ''));
+    const { sanitized } = sanitizeUntrustedText(decodedDesc);
+    const title = String(p.title || 'Software Engineer').trim();
+
+    const rawLoc = Array.isArray(p.jobLocation) ? p.jobLocation[0] : p.jobLocation;
+    const addr = rawLoc?.address || {};
+    const locParts = [addr.addressLocality, addr.addressRegion, addr.addressCountry].filter(Boolean);
+    const locName =
+      locParts.length > 0
+        ? locParts.join(', ')
+        : p.jobLocationType === 'TELECOMMUTE'
+        ? 'Remote'
+        : 'Unspecified';
+
+    const salaryObj = p.baseSalary || {};
+    const salaryVal = salaryObj.value || {};
+    const salaryMin = Number.isFinite(Number(salaryVal.minValue)) ? Number(salaryVal.minValue) : null;
+    const salaryMax = Number.isFinite(Number(salaryVal.maxValue ?? salaryVal.value))
+      ? Number(salaryVal.maxValue ?? salaryVal.value)
+      : null;
+    const salaryCurrency = salaryObj.currency ? String(salaryObj.currency).toUpperCase() : null;
+
+    const exp = inferExperienceRange(sanitized, title);
+    const idSeed = String(p.identifier?.value || p.url || `${title}-${idx}`);
+    const safeId = idSeed.toLowerCase().replace(/[^a-z0-9-_]/g, '-').slice(0, 48);
+
+    return {
+      external_id: `jsonld-${safeId}`,
+      title,
+      description: sanitized.slice(0, MAX_DESCRIPTION_CHARS) || title,
+      location: locName,
+      country_code: addr.addressCountry
+        ? String(addr.addressCountry).toUpperCase().slice(0, 2)
+        : inferCountryCode(locName),
+      work_mode: inferWorkMode(locName, sanitized, p.jobLocationType === 'TELECOMMUTE'),
+      employment_type: normalizeEmploymentType(p.employmentType),
+      salary_min: salaryMin,
+      salary_max: salaryMax,
+      salary_currency: salaryCurrency,
+      experience_min: exp.min,
+      experience_max: exp.max,
+      posted_at: p.datePosted || null,
+      apply_url: p.url || sourceUrl,
+      source_url: sourceUrl,
+      raw_data: {
+        live_source: 'JSON_LD_JOB_POSTING',
+      },
+    };
+  });
+}
+
 export async function fetchLiveJobsFromAts(
   atsProvider: string,
   sourceUrl: string,
@@ -198,7 +310,7 @@ export async function fetchLiveJobsFromAts(
           location: locName,
           country_code: inferCountryCode(locName),
           work_mode: inferWorkMode(locName, sanitized, Boolean(j.isRemote)),
-          employment_type: 'FULL_TIME',
+          employment_type: normalizeEmploymentType(j.employmentType),
           salary_min: null,
           salary_max: null,
           salary_currency: null,
@@ -245,7 +357,7 @@ export async function fetchLiveJobsFromAts(
           location: locName,
           country_code: inferCountryCode(locName),
           work_mode: inferWorkMode(locName, sanitized, j.workplaceType === 'remote'),
-          employment_type: 'FULL_TIME',
+          employment_type: normalizeEmploymentType(j.categories?.commitment),
           salary_min: j.salaryRange?.min ?? null,
           salary_max: j.salaryRange?.max ?? null,
           salary_currency: j.salaryRange?.currency ?? null,
@@ -268,6 +380,114 @@ export async function fetchLiveJobsFromAts(
       };
     }
 
+    if (atsProvider === 'WORKABLE' || hostMatches(sourceUrl, 'workable.com')) {
+      const isV3 = sourceUrl.includes('/api/v3/accounts/');
+      const res = await fetch(
+        sourceUrl,
+        isV3
+          ? {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                query: '',
+                location: [],
+                department: [],
+                worktype: [],
+                remote: [],
+              }),
+              signal: controller.signal,
+            }
+          : { signal: controller.signal }
+      );
+      if (!res.ok) {
+        return { jobs: [], live: false, error: `Workable HTTP ${res.status}` };
+      }
+      const data = (await res.json()) as any;
+      const rawJobs: any[] = Array.isArray(data?.results)
+        ? data.results
+        : Array.isArray(data?.jobs)
+        ? data.jobs
+        : Array.isArray(data?.data)
+        ? data.data
+        : [];
+
+      const engJobs = rawJobs.filter((j) =>
+        /engineer|developer|software|backend|full\s*stack|platform|product|infra/i.test(
+          String(j.title || '')
+        )
+      );
+      const selected = (engJobs.length > 0 ? engJobs : rawJobs).slice(0, maxJobs);
+      const accountMatch = sourceUrl.match(/accounts\/([^/]+)/i);
+      const accountSlug = accountMatch?.[1] || '';
+
+      const normalized: LiveFetchedJob[] = selected.map((j) => {
+        const rawDesc = String(j.descriptionHtml || j.description || j.title || '');
+        const decodedHtml = decodeHtmlEntities(rawDesc);
+        const { sanitized } = sanitizeUntrustedText(decodedHtml);
+        const locName = formatWorkableLocation(j.location);
+        const exp = inferExperienceRange(sanitized, String(j.title || ''));
+        const jobId = j.shortcode || j.id;
+        const applyUrl =
+          j.url ||
+          j.applyUrl ||
+          (accountSlug && j.shortcode
+            ? `https://apply.workable.com/${accountSlug}/j/${j.shortcode}/`
+            : null);
+
+        return {
+          external_id: `workable-${jobId}`,
+          title: String(j.title || 'Software Engineer').trim(),
+          description: sanitized.slice(0, MAX_DESCRIPTION_CHARS) || String(j.title),
+          location: locName,
+          country_code: j.location?.countryCode
+            ? String(j.location.countryCode).toUpperCase()
+            : inferCountryCode(locName),
+          work_mode: inferWorkMode(locName, sanitized, Boolean(j.remote)),
+          employment_type: normalizeEmploymentType(j.type || j.employment_type),
+          salary_min: j.salary_min ?? null,
+          salary_max: j.salary_max ?? null,
+          salary_currency: j.salary_currency ?? null,
+          experience_min: exp.min,
+          experience_max: exp.max,
+          posted_at: j.published || j.publishedAt || null,
+          apply_url: applyUrl,
+          source_url: sourceUrl,
+          raw_data: {
+            shortcode: j.shortcode || null,
+            department: j.department || null,
+            live_source: 'WORKABLE_PUBLIC_API',
+          },
+        };
+      });
+
+      return {
+        jobs: normalized,
+        live: true,
+        allExternalIds: rawJobs.map((j) => `workable-${j.shortcode || j.id}`),
+      };
+    }
+
+    if (atsProvider === 'OTHER' || atsProvider === 'UNKNOWN') {
+      const res = await fetch(sourceUrl, { signal: controller.signal });
+      if (!res.ok) {
+        return { jobs: [], live: false, error: `Career page HTTP ${res.status}` };
+      }
+      const html = await res.text();
+      const jsonLdJobs = extractJsonLdJobPostings(html, sourceUrl, maxJobs);
+      if (jsonLdJobs.length === 0) {
+        return {
+          jobs: [],
+          live: false,
+          error: 'No Schema.org JobPosting JSON-LD blocks found on career page',
+        };
+      }
+      return {
+        jobs: jsonLdJobs,
+        live: true,
+        allExternalIds: jsonLdJobs.map((j) => j.external_id),
+      };
+    }
+
     return { jobs: [], live: false, error: 'Unsupported ATS provider for live polling' };
   } catch (err: any) {
     return { jobs: [], live: false, error: err?.message || 'Network fetch error' };
@@ -282,14 +502,20 @@ export async function fetchLiveJobsFromAts(
  */
 export async function probeLiveCompanyAts(
   slug: string
-): Promise<{ atsProvider: 'GREENHOUSE' | 'ASHBY' | 'LEVER'; apiUrl: string; careerUrl: string } | null> {
+): Promise<{
+  atsProvider: 'GREENHOUSE' | 'ASHBY' | 'LEVER' | 'WORKABLE';
+  apiUrl: string;
+  careerUrl: string;
+} | null> {
   const cleanSlug = slug.trim().toLowerCase().replace(/[^a-z0-9-]/g, '');
   if (!cleanSlug) return null;
 
   const candidates: Array<{
-    atsProvider: 'GREENHOUSE' | 'ASHBY' | 'LEVER';
+    atsProvider: 'GREENHOUSE' | 'ASHBY' | 'LEVER' | 'WORKABLE';
     apiUrl: string;
     careerUrl: string;
+    method?: 'GET' | 'POST';
+    body?: string;
     validate: (data: any) => boolean;
   }> = [
     {
@@ -310,13 +536,31 @@ export async function probeLiveCompanyAts(
       careerUrl: `https://jobs.lever.co/${cleanSlug}`,
       validate: (data) => Array.isArray(data),
     },
+    {
+      atsProvider: 'WORKABLE',
+      apiUrl: `https://apply.workable.com/api/v3/accounts/${cleanSlug}/jobs`,
+      careerUrl: `https://apply.workable.com/${cleanSlug}`,
+      method: 'POST',
+      body: JSON.stringify({ query: '', location: [], department: [], worktype: [], remote: [] }),
+      validate: (data) => Array.isArray(data?.results),
+    },
   ];
 
   for (const cand of candidates) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3500);
     try {
-      const res = await fetch(cand.apiUrl, { signal: controller.signal });
+      const res = await fetch(
+        cand.apiUrl,
+        cand.method === 'POST'
+          ? {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: cand.body,
+              signal: controller.signal,
+            }
+          : { signal: controller.signal }
+      );
       if (res.ok) {
         const data = await res.json();
         if (cand.validate(data)) {
