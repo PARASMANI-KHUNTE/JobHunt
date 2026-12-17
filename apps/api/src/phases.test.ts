@@ -11,6 +11,7 @@ import {
   getCompanyCareerPage,
 } from './services/coreEngine.ts';
 import { createApiApp } from './app.ts';
+import { signJwtHs256 } from './services/jwt.ts';
 import {
   extractJsonLdJobPostings,
   fetchLiveJobsFromAts,
@@ -604,4 +605,46 @@ test('Phase 9B: Due follow-up sweep creates idempotent reminders for active appl
   const second = store.sweepDueFollowUpReminders('2026-11-02T10:00:00.000Z');
   assert.equal(second.due_count, 1);
   assert.equal(second.reminders_created, 0);
+});
+
+test('Phase 10B: Production auth middleware rejects arbitrary Bearer tokens and accepts valid HS256 JWTs', async () => {
+  const prevEnv = process.env.NODE_ENV;
+  const prevSecret = process.env.JWT_SECRET;
+  process.env.NODE_ENV = 'production';
+  process.env.JWT_SECRET = 'test-production-jwt-secret-at-least-32-chars';
+
+  const app = createApiApp();
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const port = (server.address() as AddressInfo).port;
+
+  try {
+    const unauthRes = await fetch(`http://127.0.0.1:${port}/api/v1/profile`);
+    assert.equal(unauthRes.status, 401);
+
+    const fakeRes = await fetch(`http://127.0.0.1:${port}/api/v1/profile`, {
+      headers: { Authorization: 'Bearer arbitrary-fake-token' },
+    });
+    assert.equal(fakeRes.status, 401);
+
+    const expiredToken = signJwtHs256({ sub: 'user-1' }, process.env.JWT_SECRET, -10);
+    const expiredRes = await fetch(`http://127.0.0.1:${port}/api/v1/profile`, {
+      headers: { Authorization: `Bearer ${expiredToken}` },
+    });
+    assert.equal(expiredRes.status, 401);
+
+    const validToken = signJwtHs256({ sub: 'user-1' }, process.env.JWT_SECRET, 300);
+    const validRes = await fetch(`http://127.0.0.1:${port}/api/v1/profile`, {
+      headers: { Authorization: `Bearer ${validToken}` },
+    });
+    assert.equal(validRes.status, 200);
+  } finally {
+    server.close();
+    process.env.NODE_ENV = prevEnv;
+    if (prevSecret === undefined) {
+      delete process.env.JWT_SECRET;
+    } else {
+      process.env.JWT_SECRET = prevSecret;
+    }
+  }
 });
