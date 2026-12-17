@@ -119,6 +119,28 @@ class TestAgentsPipeline(unittest.TestCase):
         self.assertFalse(res["hard_filters"]["location_eligible"])
         self.assertEqual(res["decision"], "REJECTED")
 
+    def test_eur_gbp_salary_currency_conversion_parity(self):
+        job_gbp = {
+            "id": "job-5",
+            "title": "Backend Software Engineer",
+            "description": "Python and PostgreSQL",
+            "work_mode": "REMOTE",
+            "experience_min": 1.0,
+            "salary_max": 60000,
+            "salary_currency": "GBP",  # 60,000 * 105 = 6,300,000 INR
+        }
+        prefs_inr = {
+            "remote_only": False,
+            "minimum_salary": 5000000,
+            "salary_currency": "INR",
+        }
+        res = evaluate_job_contract(job_gbp, ["Python"], prefs_inr)
+        self.assertTrue(res["hard_filters"]["salary_eligible"])
+
+        job_eur_low = {**job_gbp, "salary_max": 20000, "salary_currency": "EUR"}  # 1,800,000 INR
+        res_low = evaluate_job_contract(job_eur_low, ["Python"], prefs_inr)
+        self.assertFalse(res_low["hard_filters"]["salary_eligible"])
+
 
 if __name__ == "__main__":
     unittest.main()
