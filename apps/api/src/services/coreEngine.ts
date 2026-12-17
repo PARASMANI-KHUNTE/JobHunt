@@ -419,12 +419,14 @@ export function evaluateJobAgainstProfile(
   // Stage 1: Deterministic Hard Filters
   // -------------------------------------------------------------------------
   const prefsRaw: any = profile.preferences || {};
+  const rawCurrency = String(prefsRaw.salary_currency || 'INR').toUpperCase();
+  const salaryCurrency = ['INR', 'USD', 'EUR', 'GBP'].includes(rawCurrency) ? rawCurrency : 'INR';
   const prefs = {
     target_roles: Array.isArray(prefsRaw.target_roles) ? prefsRaw.target_roles.map((v: any) => String(v)) : [],
     geographies: Array.isArray(prefsRaw.geographies) ? prefsRaw.geographies.map((v: any) => String(v)) : [],
     remote_only: Boolean(prefsRaw.remote_only),
     minimum_salary: Number.isFinite(Number(prefsRaw.minimum_salary)) ? Number(prefsRaw.minimum_salary) : 0,
-    salary_currency: String(prefsRaw.salary_currency || 'INR').toUpperCase() === 'USD' ? 'USD' : 'INR',
+    salary_currency: salaryCurrency,
     maximum_experience: Number.isFinite(Number(prefsRaw.maximum_experience)) ? Number(prefsRaw.maximum_experience) : 99,
   };
 
@@ -462,13 +464,17 @@ export function evaluateJobAgainstProfile(
 
   // 5. Salary compatibility:
   // Rule: "Unknown salary is not automatically a rejection." "Do not treat missing salary as zero."
+  const currencyToInr: Record<string, number> = {
+    INR: 1,
+    USD: 84,
+    EUR: 90,
+    GBP: 105,
+  };
   let salaryEligible = true;
   if (job.salary_max !== null && job.salary_max > 0) {
-    // Normalize USD to INR roughly (1 USD = 84 INR) if comparing against INR minimum
-    const salaryInInr =
-      job.salary_currency === 'USD' ? job.salary_max * 84 : job.salary_max;
-    const minInInr =
-      prefs.salary_currency === 'USD' ? prefs.minimum_salary * 84 : prefs.minimum_salary;
+    const jobCurr = String(job.salary_currency || 'INR').toUpperCase();
+    const salaryInInr = job.salary_max * (currencyToInr[jobCurr] ?? 1);
+    const minInInr = prefs.minimum_salary * (currencyToInr[prefs.salary_currency] ?? 1);
     if (salaryInInr < minInInr * 0.8) {
       salaryEligible = false;
     }

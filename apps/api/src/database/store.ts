@@ -981,7 +981,34 @@ export class JobHuntStore {
     const company = this.companies.get(job.company_id);
     const rounds = this.getFundingRoundsForCompany(job.company_id);
     const latestRound = rounds[0];
-    const skills = this.getSkills(profileId).slice(0, 4).map((s) => s.skill_name);
+    const candidateSkills = this.getSkills(profileId);
+    const evalKey = `${job.id}:${profile.id}`;
+    const evaluation =
+      this.evaluations.get(evalKey) || evaluateJobAgainstProfile(job, profile, candidateSkills);
+
+    const matchedSkills =
+      evaluation.matched_skills.length > 0
+        ? evaluation.matched_skills.slice(0, 5)
+        : candidateSkills.slice(0, 4).map((s) => s.skill_name);
+
+    const workHistory = Array.isArray(profile.work_experience) ? profile.work_experience : [];
+    const experienceHighlights = workHistory
+      .slice(0, 2)
+      .map((we) => {
+        const role = we.title || 'Software Engineer';
+        const org = we.company ? ` at ${we.company}` : '';
+        const span = we.duration_years ? ` (${we.duration_years} yrs)` : '';
+        return `• ${role}${org}${span}`;
+      })
+      .join('\n');
+
+    const backgroundSection = experienceHighlights
+      ? `Relevant experience:\n${experienceHighlights}`
+      : profile.summary
+      ? profile.summary
+      : profile.resume_text
+      ? `${profile.resume_text.slice(0, 240)}${profile.resume_text.length > 240 ? '…' : ''}`
+      : `${profile.experience_years} years of software engineering experience.`;
 
     const fundingMention = latestRound
       ? `Congratulations to the ${company?.name} team on your ${latestRound.round_type.replace('_', ' ')} milestone.`
@@ -992,7 +1019,7 @@ export class JobHuntStore {
 
     const generatedBody =
       input.body ||
-      `Hi ${contact.name.split(' ')[0]},\n\n${fundingMention}\n\nI recently came across the ${job.title} opening on your careers page (${company?.metadata?.career_page || job.apply_url}). With ${profile.experience_years} years of hands-on experience building production systems using ${skills.join(', ')}, my background aligns closely with your requirements.\n\n${profile.resume_text}\n\nI would love to share my resume and learn more about your engineering roadmap.\n\nBest regards,\n${profile.full_name}`;
+      `Hi ${contact.name.split(' ')[0]},\n\n${fundingMention}\n\nI recently came across the ${job.title} opening on your careers page (${company?.metadata?.career_page || job.apply_url}). With ${profile.experience_years} years of hands-on experience building production systems using ${matchedSkills.join(', ')}, my background aligns closely with your requirements.\n\n${backgroundSection}\n\nI would love to share my resume and learn more about your engineering roadmap.\n\nBest regards,\n${profile.full_name}`;
 
     const now = new Date().toISOString();
     const draft: OutreachDraftRecord = {
@@ -1005,7 +1032,7 @@ export class JobHuntStore {
       personalization_evidence: [
         {
           fact_type: 'CANDIDATE_RESUME',
-          detail: `${profile.experience_years} yrs experience; core stack: ${skills.join(', ')}`,
+          detail: `${profile.experience_years} yrs experience; matched stack: ${matchedSkills.join(', ')}`,
           source: `Candidate Profile v${profile.profile_version}`,
         },
         ...(latestRound

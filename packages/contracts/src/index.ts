@@ -240,7 +240,72 @@ export const OutreachAssistantOutputSchema = z.object({
 export type OutreachAssistantOutput = z.infer<typeof OutreachAssistantOutputSchema>;
 
 // ==========================================
-// 8. Standard API Response Contracts
+// 8. API Request Validation Schemas (Zod)
+// ==========================================
+
+export const SalaryCurrencyEnum = z.enum(['INR', 'USD', 'EUR', 'GBP']);
+export type SalaryCurrency = z.infer<typeof SalaryCurrencyEnum>;
+
+export const PreferencesUpdateSchema = z.object({
+  target_roles: z.array(z.string().trim().min(1)).optional(),
+  geographies: z
+    .array(z.string().trim().min(1).transform((v) => v.toUpperCase()))
+    .optional(),
+  remote_only: z.boolean().optional(),
+  minimum_salary: z.coerce.number().finite().min(0, 'minimum_salary must be a non-negative number').optional(),
+  salary_currency: z
+    .string()
+    .trim()
+    .transform((v) => v.toUpperCase())
+    .pipe(SalaryCurrencyEnum)
+    .optional(),
+  maximum_experience: z.coerce
+    .number()
+    .finite()
+    .min(0, 'maximum_experience must be a non-negative number')
+    .optional(),
+  telegram_alerts_enabled: z.boolean().optional(),
+  telegram_chat_id: z.string().trim().optional(),
+});
+export type PreferencesUpdateInput = z.infer<typeof PreferencesUpdateSchema>;
+
+export const ProfileUpdateSchema = z.object({
+  full_name: z.string().trim().min(1, 'Candidate full_name cannot be empty').optional(),
+  headline: z.string().optional(),
+  summary: z.string().optional(),
+  experience_years: z.coerce
+    .number()
+    .finite()
+    .min(0, 'experience_years must be a non-negative number')
+    .optional(),
+  resume_url: z.string().nullable().optional(),
+  resume_text: z.string().optional(),
+  preferences: PreferencesUpdateSchema.optional(),
+  work_experience: z.array(z.any()).optional(),
+  education: z.array(z.any()).optional(),
+});
+export type ProfileUpdateInput = z.infer<typeof ProfileUpdateSchema>;
+
+export const CreateCompanySchema = z.object({
+  name: z.string().trim().min(1, 'Company name is required'),
+  website: z.string().optional().nullable(),
+  career_page: z.string().optional().nullable(),
+  ats_provider: AtsProviderEnum.optional(),
+  ats_api_url: z.string().optional().nullable(),
+  country_code: z.string().optional().nullable(),
+  headquarters: z.string().optional().nullable(),
+  industry: z.string().optional().nullable(),
+  description: z.string().optional().nullable(),
+  employee_count: z.coerce.number().finite().min(0).optional().nullable(),
+  round_type: FundingStageEnum.optional(),
+  funding_amount: z.coerce.number().finite().min(0).optional().nullable(),
+  currency: z.string().optional().nullable(),
+  source_url: z.string().optional().nullable(),
+});
+export type CreateCompanyInput = z.infer<typeof CreateCompanySchema>;
+
+// ==========================================
+// 9. Standard API Response Contracts
 // ==========================================
 
 export interface ApiSuccessResponse<T> {
