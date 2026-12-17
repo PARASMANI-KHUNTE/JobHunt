@@ -236,6 +236,43 @@ export function isSafeExternalUrl(rawUrl: string): { safe: boolean; reason?: str
   }
 }
 
+export async function safeFetch(
+  rawUrl: string,
+  init: RequestInit = {},
+  maxRedirects = 3
+): Promise<Response> {
+  let currentUrl = rawUrl;
+  let currentInit: RequestInit = { ...init, redirect: 'manual' };
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const check = isSafeExternalUrl(currentUrl);
+    if (!check.safe) {
+      throw new Error(`SSRF_BLOCKED: ${check.reason || 'Unsafe external URL'}`);
+    }
+
+    const res = await fetch(currentUrl, currentInit);
+    const isRedirect = [301, 302, 303, 307, 308].includes(res.status);
+    if (!isRedirect) {
+      return res;
+    }
+
+    const location = res.headers.get('location');
+    if (!location) {
+      return res;
+    }
+    if (hop === maxRedirects) {
+      throw new Error('SSRF_BLOCKED: Too many redirects');
+    }
+
+    currentUrl = new URL(location, currentUrl).toString();
+    if (res.status === 303) {
+      currentInit = { ...currentInit, method: 'GET', body: undefined };
+    }
+  }
+
+  throw new Error('SSRF_BLOCKED: Too many redirects');
+}
+
 export function sanitizeUntrustedText(rawText: string): {
   sanitized: string;
   injectionDetected: boolean;

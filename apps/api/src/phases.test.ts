@@ -5,6 +5,7 @@ import { AddressInfo } from 'node:net';
 import { JobHuntStore } from './database/store.ts';
 import {
   isSafeExternalUrl,
+  safeFetch,
   sanitizeUntrustedText,
   calculateCompanyPriority,
   evaluateJobAgainstProfile,
@@ -646,5 +647,40 @@ test('Phase 10B: Production auth middleware rejects arbitrary Bearer tokens and 
     } else {
       process.env.JWT_SECRET = prevSecret;
     }
+  }
+});
+
+test('Phase 10C: safeFetch blocks HTTP redirects to internal/metadata endpoints', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('evil.example.com/redirect-local')) {
+      return new Response(null, {
+        status: 302,
+        headers: { location: 'http://127.0.0.1:5432/admin' },
+      });
+    }
+    if (url.includes('evil.example.com/redirect-meta')) {
+      return new Response(null, {
+        status: 302,
+        headers: { location: 'http://169.254.169.254/latest/meta-data/' },
+      });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    await assert.rejects(
+      () => safeFetch('https://evil.example.com/redirect-local'),
+      /SSRF_BLOCKED/
+    );
+    await assert.rejects(
+      () => safeFetch('https://evil.example.com/redirect-meta'),
+      /SSRF_BLOCKED/
+    );
+    const okRes = await safeFetch('https://boards.greenhouse.io/acme');
+    assert.equal(okRes.status, 200);
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });

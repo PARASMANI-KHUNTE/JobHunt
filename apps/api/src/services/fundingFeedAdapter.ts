@@ -1,6 +1,7 @@
 import {
   isSafeExternalUrl,
   normalizeFundingStage,
+  safeFetch,
   sanitizeUntrustedText,
 } from './coreEngine.ts';
 
@@ -161,7 +162,7 @@ export async function fetchLiveFundingFeeds(
     const timer = setTimeout(() => controller.abort(), 6000);
     try {
       sourcesChecked++;
-      const res = await fetch(feedUrl, {
+      const res = await safeFetch(feedUrl, {
         headers: { Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml' },
         signal: controller.signal,
       });
