@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { healthRouter } from './routes/health.ts';
 import { v1Router } from './routes/v1.ts';
 import { verifyJwtHs256 } from './services/jwt.ts';
+import { createRateLimiter } from './middleware/rateLimiter.ts';
 
 export function createApiApp(): Express {
   const app = express();
@@ -26,9 +27,20 @@ export function createApiApp(): Express {
     next();
   });
 
-  // SECURITY NOTE / TODO: Add rate limiting middleware (e.g., express-rate-limit with a
-  // Redis store) to protect endpoints against brute-force attacks, credential stuffing on
-  // /auth/*, and resource exhaustion on CPU/network-heavy routes (/profile/resume/parse, /jobs/poll-live).
+  const authRateLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    maxRequests: Number(process.env.RATE_LIMIT_AUTH_MAX) || 30,
+    keyPrefix: 'auth',
+  });
+  const heavyOpRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: Number(process.env.RATE_LIMIT_HEAVY_MAX) || 20,
+    keyPrefix: 'heavy',
+  });
+  app.use('/api/v1/auth', authRateLimiter);
+  app.use('/api/v1/profile/resume/parse', heavyOpRateLimiter);
+  app.use('/api/v1/jobs/poll-live', heavyOpRateLimiter);
+  app.use('/api/v1/agents/run', heavyOpRateLimiter);
 
   // Correlation Request ID and Structured Logging Middleware (Phase 10)
   app.use((req: Request, res: Response, next: NextFunction) => {
