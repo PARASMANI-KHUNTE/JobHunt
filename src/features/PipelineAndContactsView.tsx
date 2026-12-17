@@ -393,11 +393,23 @@ export const PipelineAndContactsView: React.FC<PipelineAndContactsProps> = ({
                                   </a>
                                 )}
                               </div>
-                              {app.follow_up_at && (
-                                <p className="text-[11px] text-slate-500 font-mono tabular-nums">
-                                  Follow-up scheduled: {app.follow_up_at.slice(0, 10)}
-                                </p>
-                              )}
+                              {app.follow_up_at && (() => {
+                                const isDue =
+                                  ['APPLIED', 'SHORTLISTED', 'INTERVIEWING'].includes(app.status) &&
+                                  Date.parse(app.follow_up_at) <= Date.now();
+                                return (
+                                  <p
+                                    className={`text-[11px] font-mono tabular-nums flex items-center gap-1.5 ${
+                                      isDue ? 'text-amber-400 font-semibold' : 'text-slate-500'
+                                    }`}
+                                  >
+                                    <span>
+                                      Follow-up {isDue ? 'due' : 'scheduled'}:{' '}
+                                      {app.follow_up_at.slice(0, 10)}
+                                    </span>
+                                  </p>
+                                );
+                              })()}
                             </div>
 
                             <div className="text-right shrink-0">

@@ -132,6 +132,28 @@ def outreach_assistant(self, payload: Dict[str, Any] | None = None) -> Dict[str,
     return envelope
 
 
+@celery_app.task(name="agents.follow_up_reminder_sweep", bind=True)
+def follow_up_reminder_sweep(self, payload: Dict[str, Any] | None = None) -> Dict[str, Any]:
+    payload = payload or {}
+    envelope = _task_envelope("follow-up-reminder-sweep", payload)
+    now_iso = payload.get("now_iso") or _now()
+    applications = payload.get("applications") or []
+    active_statuses = {"APPLIED", "SHORTLISTED", "INTERVIEWING"}
+    due_ids = [
+        app.get("id")
+        for app in applications
+        if app.get("follow_up_at")
+        and app.get("status") in active_statuses
+        and str(app.get("follow_up_at")) <= str(now_iso)
+    ]
+    envelope["output"] = {
+        "due_count": len(due_ids),
+        "due_application_ids": due_ids,
+        "mode": "celery-worker",
+    }
+    return envelope
+
+
 @celery_app.task(name="agents.full_pipeline", bind=True)
 def full_pipeline(self, payload: Dict[str, Any] | None = None) -> Dict[str, Any]:
     payload = payload or {}

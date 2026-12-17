@@ -16,6 +16,7 @@ import {
   fetchLiveJobsFromAts,
   normalizeEmploymentType,
 } from './services/atsLiveAdapter.ts';
+import { parseFundingRssXml } from './services/fundingFeedAdapter.ts';
 
 function seedProfileForEval(store: JobHuntStore) {
   const profile = store.updateProfile(store.defaultUserId, {
@@ -534,4 +535,73 @@ test('Phase 4C: Workable v3 adapter ingests jobs and preserves employment_type',
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('Phase 2B: RSS funding feed parser extracts funding signals with real provenance', () => {
+  const rss = `<?xml version="1.0" encoding="UTF-8" ?>
+    <rss version="2.0"><channel>
+      <item>
+        <title>Sarvam AI raises $41M Series A to build sovereign voice models</title>
+        <link>https://techcrunch.com/2026/11/20/sarvam-ai-series-a/</link>
+        <pubDate>Fri, 20 Nov 2026 10:00:00 GMT</pubDate>
+        <description>Indian AI startup Sarvam AI closed a $41 million Series A round.</description>
+      </item>
+      <item>
+        <title>Unrelated product launch blog post</title>
+        <link>https://techcrunch.com/2026/11/20/other/</link>
+        <pubDate>Fri, 20 Nov 2026 10:00:00 GMT</pubDate>
+        <description>New UI theme released today.</description>
+      </item>
+    </channel></rss>`;
+
+  const signals = parseFundingRssXml(rss, 'https://techcrunch.com/category/startups/feed/');
+  assert.equal(signals.length, 1);
+  assert.equal(signals[0].name, 'Sarvam AI');
+  assert.equal(signals[0].round_type, 'SERIES_A');
+  assert.equal(signals[0].amount, 41_000_000);
+  assert.equal(signals[0].currency, 'USD');
+  assert.equal(signals[0].publication_date, '2026-11-20');
+  assert.equal(signals[0].source_url, 'https://techcrunch.com/2026/11/20/sarvam-ai-series-a/');
+});
+
+test('Phase 9B: Due follow-up sweep creates idempotent reminders for active applications only', () => {
+  const store = new JobHuntStore();
+  const { company } = store.upsertCompanyWithDeduplication({
+    name: 'FollowUpCo',
+    website: 'https://followupco.example.com',
+  });
+  const src = store.addJobSource({
+    companyId: company.id,
+    sourceType: 'GREENHOUSE',
+    sourceUrl: 'https://boards-api.greenhouse.io/v1/boards/followupco/jobs',
+  });
+  const { job } = store.upsertJobFromSource({
+    company_id: company.id,
+    source_id: src.id,
+    external_id: 'fu-1',
+    title: 'Backend Engineer',
+    description: 'Node.js TypeScript',
+    location: 'Remote',
+    work_mode: 'REMOTE',
+    employment_type: 'FULL_TIME',
+    apply_url: 'https://followupco.example.com/jobs/1',
+    source_url: src.source_url,
+  });
+  const app = store.createApplication({
+    jobId: job.id,
+    profileId: store.defaultProfileId,
+    status: 'APPLIED',
+    notes: 'Applied',
+    followUpAt: '2026-11-01T09:00:00.000Z',
+  });
+
+  const first = store.sweepDueFollowUpReminders('2026-11-02T09:00:00.000Z');
+  assert.equal(first.due_count, 1);
+  assert.equal(first.reminders_created, 1);
+  assert.deepEqual(first.due_application_ids, [app.id]);
+
+  // Repeat sweep on the same day must be idempotent
+  const second = store.sweepDueFollowUpReminders('2026-11-02T10:00:00.000Z');
+  assert.equal(second.due_count, 1);
+  assert.equal(second.reminders_created, 0);
 });
