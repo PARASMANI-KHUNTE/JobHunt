@@ -7,9 +7,9 @@ import unittest
 import os
 import sys
 
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src', 'agents')))
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src')))
 
-from pipeline_workers import (
+from agents.pipeline_workers import (
     normalize_domain,
     normalize_funding_stage,
     compute_company_priority,
