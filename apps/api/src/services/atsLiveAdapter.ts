@@ -1,4 +1,4 @@
-import { isSafeExternalUrl, sanitizeUntrustedText } from './coreEngine.ts';
+import { isSafeExternalUrl, safeFetch, sanitizeUntrustedText } from './coreEngine.ts';
 
 export interface LiveFetchedJob {
   external_id: string;
@@ -232,7 +232,7 @@ export async function fetchLiveJobsFromAts(
         ? sourceUrl
         : `${sourceUrl}${sourceUrl.includes('?') ? '&' : '?'}content=true`;
 
-      const res = await fetch(fetchUrl, { signal: controller.signal });
+      const res = await safeFetch(fetchUrl, { signal: controller.signal });
       if (!res.ok) {
         return { jobs: [], live: false, error: `Greenhouse HTTP ${res.status}` };
       }
@@ -285,7 +285,7 @@ export async function fetchLiveJobsFromAts(
     }
 
     if (atsProvider === 'ASHBY' || hostMatches(sourceUrl, 'ashbyhq.com')) {
-      const res = await fetch(sourceUrl, { signal: controller.signal });
+      const res = await safeFetch(sourceUrl, { signal: controller.signal });
       if (!res.ok) {
         return { jobs: [], live: false, error: `Ashby HTTP ${res.status}` };
       }
@@ -336,7 +336,7 @@ export async function fetchLiveJobsFromAts(
     }
 
     if (atsProvider === 'LEVER' || hostMatches(sourceUrl, 'lever.co')) {
-      const res = await fetch(sourceUrl, { signal: controller.signal });
+      const res = await safeFetch(sourceUrl, { signal: controller.signal });
       if (!res.ok) {
         return { jobs: [], live: false, error: `Lever HTTP ${res.status}` };
       }
@@ -382,7 +382,7 @@ export async function fetchLiveJobsFromAts(
 
     if (atsProvider === 'WORKABLE' || hostMatches(sourceUrl, 'workable.com')) {
       const isV3 = sourceUrl.includes('/api/v3/accounts/');
-      const res = await fetch(
+      const res = await safeFetch(
         sourceUrl,
         isV3
           ? {
@@ -468,7 +468,7 @@ export async function fetchLiveJobsFromAts(
     }
 
     if (atsProvider === 'OTHER' || atsProvider === 'UNKNOWN') {
-      const res = await fetch(sourceUrl, { signal: controller.signal });
+      const res = await safeFetch(sourceUrl, { signal: controller.signal });
       if (!res.ok) {
         return { jobs: [], live: false, error: `Career page HTTP ${res.status}` };
       }
@@ -550,7 +550,7 @@ export async function probeLiveCompanyAts(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3500);
     try {
-      const res = await fetch(
+      const res = await safeFetch(
         cand.apiUrl,
         cand.method === 'POST'
           ? {
