@@ -14,6 +14,7 @@ import {
 import { createApiApp } from './app.ts';
 import { signJwtHs256 } from './services/jwt.ts';
 import {
+  extractHtmlCareerJobLinks,
   extractJsonLdJobPostings,
   fetchLiveJobsFromAts,
   normalizeEmploymentType,
@@ -714,5 +715,76 @@ test('Phase 10D: Rate limiter enforces 429 on heavy endpoints when limit is exce
     } else {
       process.env.RATE_LIMIT_HEAVY_MAX = prevMax;
     }
+  }
+});
+
+test('Phase 11: Web scraping discovery, profile filtering, apply-links, and apply-bot workflow', async () => {
+  const htmlLinks = extractHtmlCareerJobLinks(
+    '<html><body><a href="/jobs/backend-1">Backend Software Engineer</a><a href="/about">About Us</a></body></html>',
+    'https://acme.example.com/careers'
+  );
+  assert.equal(htmlLinks.length, 1);
+  assert.equal(htmlLinks[0].apply_url, 'https://acme.example.com/jobs/backend-1');
+
+  const store = new JobHuntStore();
+  seedProfileForEval(store);
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('remotive.com')) {
+      return new Response(
+        JSON.stringify({
+          jobs: [
+            {
+              id: 9001,
+              title: 'Backend Software Engineer',
+              company_name: 'NovaStack',
+              description: '<p>Build Node.js, TypeScript, and PostgreSQL microservices.</p>',
+              candidate_required_location: 'Remote',
+              job_type: 'full_time',
+              publication_date: '2026-12-01',
+              url: 'https://remotive.com/remote-jobs/novastack-9001',
+            },
+            {
+              id: 9002,
+              title: 'Marketing Manager',
+              company_name: 'AdCo',
+              description: '<p>Run paid social campaigns.</p>',
+              candidate_required_location: 'Remote',
+              job_type: 'full_time',
+              url: 'https://remotive.com/remote-jobs/adco-9002',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const discovery = await store.discoverAndFilterJobs({
+      query: 'Backend Engineer',
+      boards: ['remotive'],
+    });
+    assert.equal(discovery.scraped_count, 2);
+    assert.equal(discovery.qualified_count, 1);
+    assert.equal(discovery.rejected_count, 1);
+    assert.equal(discovery.qualified_links[0].apply_url, 'https://remotive.com/remote-jobs/novastack-9001');
+
+    const links = store.getQualifiedApplyLinks('QUALIFIED');
+    assert.equal(links.length, 1);
+    assert.equal(links[0].company_name, 'NovaStack');
+
+    const botResult = await store.runApplyBotForJob(links[0].job_id, { mode: 'PREFILL' });
+    assert.equal(botResult.bot_status, 'READY_FOR_ONE_CLICK_APPLY');
+    assert.equal(botResult.application.status, 'READY_TO_APPLY');
+    assert.equal(botResult.apply_url, 'https://remotive.com/remote-jobs/novastack-9001');
+    assert.ok(botResult.outreach_draft);
+    assert.equal(botResult.outreach_draft?.status, 'PENDING_APPROVAL');
+    assert.ok(botResult.follow_up_at);
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });

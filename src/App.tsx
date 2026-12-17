@@ -249,6 +249,42 @@ export default function App() {
   };
 
   // Action Handlers passed to Feature Views (all surface API errors)
+  const handleDiscoverJobs = async (query?: string) => {
+    const res = await fetch('/api/v1/jobs/discover', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: query?.trim() || undefined }),
+    });
+    if (!res.ok) throw new Error(await extractApiError(res, 'Job scraping discovery failed'));
+    const json = await res.json();
+    const d = json.data || {};
+    await loadAllCrmData();
+    setBanner({
+      tone: 'success',
+      text: `Web Discovery ("${d.query}"): ${d.scraped_count ?? 0} scraped across ${d.boards_checked ?? 0} boards · ${d.qualified_count ?? 0} qualified · ${d.review_count ?? 0} review.`,
+    });
+  };
+
+  const handleApplyBot = async (jobId: string, markApplied = false) => {
+    const res = await fetch(`/api/v1/jobs/${jobId}/apply-bot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: markApplied ? 'SUBMIT' : 'PREFILL',
+        mark_applied: markApplied,
+      }),
+    });
+    if (!res.ok) throw new Error(await extractApiError(res, 'Apply Bot failed'));
+    const json = await res.json();
+    await loadAllCrmData();
+    const d = json.data || {};
+    setBanner({
+      tone: 'success',
+      text: `Apply Bot (${d.bot_status}): application ${d.application?.status}, ${d.contacts_found ?? 0} contact(s) found, outreach draft ${d.outreach_draft ? 'created (PENDING_APPROVAL)' : 'ready'}, follow-up scheduled for ${String(d.follow_up_at || '').slice(0, 10)}.`,
+    });
+    return d;
+  };
+
   const handleEvaluateJob = async (jobId: string) => {
     const res = await fetch(`/api/v1/jobs/${jobId}/evaluate`, { method: 'POST' });
     if (!res.ok) throw new Error(await extractApiError(res, 'Re-evaluation failed'));
@@ -771,6 +807,8 @@ export default function App() {
                   focusJobId={focusJobId}
                   onFocusJobConsumed={() => setFocusJobId(null)}
                   onRefreshJobs={handlePollLiveAts}
+                  onDiscoverJobs={handleDiscoverJobs}
+                  onApplyBot={handleApplyBot}
                   onEvaluateJob={handleEvaluateJob}
                   onSaveJobToPipeline={handleSaveJobToPipeline}
                   onCreateDraftForJob={handleCreateDraftForJob}

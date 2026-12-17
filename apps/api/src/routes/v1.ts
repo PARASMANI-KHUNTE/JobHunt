@@ -681,6 +681,45 @@ v1Router.get('/jobs/recent', (_req: Request, res: Response) => {
   res.json({ data: list });
 });
 
+v1Router.get('/jobs/apply-links', (req: Request, res: Response) => {
+  const decision = String(req.query.decision || 'QUALIFIED').toUpperCase();
+  const filter =
+    decision === 'REVIEW' || decision === 'ALL_ELIGIBLE' ? decision : 'QUALIFIED';
+  const links = dbStore.getQualifiedApplyLinks(filter);
+  res.json({ data: links, meta: { total: links.length } });
+});
+
+v1Router.post('/jobs/discover', async (req: Request, res: Response) => {
+  try {
+    const { query, boards, career_urls, max_per_board } = req.body || {};
+    const result = await dbStore.discoverAndFilterJobs({
+      query: typeof query === 'string' ? query : undefined,
+      boards: Array.isArray(boards) ? boards : undefined,
+      careerUrls: Array.isArray(career_urls) ? career_urls : undefined,
+      maxPerBoard: Number.isFinite(Number(max_per_board)) ? Number(max_per_board) : undefined,
+    });
+    res.status(200).json({ data: result });
+  } catch (err: any) {
+    sendError(res, 500, 'DISCOVERY_ERROR', err.message);
+  }
+});
+
+v1Router.post('/jobs/:id/apply-bot', async (req: Request, res: Response) => {
+  try {
+    const { mode, mark_applied, follow_up_days, notes } = req.body || {};
+    const result = await dbStore.runApplyBotForJob(req.params.id, {
+      mode: mode === 'SUBMIT' ? 'SUBMIT' : 'PREFILL',
+      markApplied: mark_applied === true,
+      followUpDays: Number.isFinite(Number(follow_up_days)) ? Number(follow_up_days) : undefined,
+      notes: typeof notes === 'string' ? notes : undefined,
+    });
+    res.status(200).json({ data: result });
+  } catch (err: any) {
+    const status = err.message?.includes('NOT_FOUND') ? 404 : 400;
+    sendError(res, status, 'APPLY_BOT_ERROR', err.message);
+  }
+});
+
 v1Router.post('/jobs/poll-live', async (_req: Request, res: Response) => {
   try {
     const hunterRun = await dbStore.triggerAgentRun('job-hunter', { live_network: true });

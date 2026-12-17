@@ -29,7 +29,7 @@ function decodeHtmlEntities(text: string): string {
     .replace(/&nbsp;/g, ' ');
 }
 
-function inferWorkMode(locationText: string, descriptionText: string, isRemoteFlag?: boolean): 'REMOTE' | 'HYBRID' | 'ONSITE' | 'UNKNOWN' {
+export function inferWorkMode(locationText: string, descriptionText: string, isRemoteFlag?: boolean): 'REMOTE' | 'HYBRID' | 'ONSITE' | 'UNKNOWN' {
   if (isRemoteFlag === true) return 'REMOTE';
   const combined = `${locationText} ${descriptionText.slice(0, 400)}`.toLowerCase();
   if (combined.includes('remote') || combined.includes('anywhere') || combined.includes('distributed')) {
@@ -44,7 +44,7 @@ function inferWorkMode(locationText: string, descriptionText: string, isRemoteFl
   return 'UNKNOWN';
 }
 
-function inferCountryCode(locationText: string): string | null {
+export function inferCountryCode(locationText: string): string | null {
   const loc = (locationText || '').toLowerCase();
   if (loc.includes('india') || loc.includes('bengaluru') || loc.includes('bangalore') || loc.includes('mumbai') || loc.includes('gurgaon') || loc.includes('hyderabad')) {
     return 'IN';
@@ -67,7 +67,7 @@ function inferCountryCode(locationText: string): string | null {
   return null;
 }
 
-function inferExperienceRange(description: string, title: string): { min: number | null; max: number | null } {
+export function inferExperienceRange(description: string, title: string): { min: number | null; max: number | null } {
   const titleLower = title.toLowerCase();
   const match = description.match(/(\d+)\s*(?:\+|to|-|–)\s*(\d+)?\s*years?\s+of\s+experience/i);
   if (match) {
@@ -211,6 +211,67 @@ export function extractJsonLdJobPostings(
       },
     };
   });
+}
+
+export function extractHtmlCareerJobLinks(
+  html: string,
+  sourceUrl: string,
+  maxJobs = 8
+): LiveFetchedJob[] {
+  const anchorRegex = /<a\b[^>]*href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  const seen = new Set<string>();
+  const jobs: LiveFetchedJob[] = [];
+  let match: RegExpExecArray | null;
+
+  while ((match = anchorRegex.exec(html)) !== null && jobs.length < maxJobs) {
+    const rawHref = match[1]?.trim();
+    const rawLabel = decodeHtmlEntities(match[2] || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!rawHref || !rawLabel || rawLabel.length < 4 || rawLabel.length > 120) continue;
+
+    let resolvedUrl: string;
+    try {
+      resolvedUrl = new URL(rawHref, sourceUrl).toString();
+    } catch {
+      continue;
+    }
+    if (!isSafeExternalUrl(resolvedUrl).safe || seen.has(resolvedUrl)) continue;
+
+    const looksLikeJobUrl = /\/(jobs?|careers?|positions?|openings?|apply|roles?)\b/i.test(resolvedUrl);
+    const looksLikeRoleTitle =
+      /\b(engineer|developer|software|backend|full\s*stack|frontend|platform|devops|sre|data|ml|ai|product)\b/i.test(
+        rawLabel
+      );
+    if (!looksLikeJobUrl && !looksLikeRoleTitle) continue;
+    if (!looksLikeRoleTitle) continue;
+
+    seen.add(resolvedUrl);
+    const { sanitized: title } = sanitizeUntrustedText(rawLabel);
+    const safeId = resolvedUrl.toLowerCase().replace(/[^a-z0-9-_]/g, '-').slice(-48);
+    const exp = inferExperienceRange('', title);
+
+    jobs.push({
+      external_id: `html-${safeId}`,
+      title,
+      description: `${title} — discovered from ${sourceUrl}`,
+      location: 'Unspecified',
+      country_code: null,
+      work_mode: inferWorkMode('', title),
+      employment_type: normalizeEmploymentType(title),
+      salary_min: null,
+      salary_max: null,
+      salary_currency: null,
+      experience_min: exp.min,
+      experience_max: exp.max,
+      posted_at: null,
+      apply_url: resolvedUrl,
+      source_url: sourceUrl,
+      raw_data: {
+        live_source: 'HTML_CAREER_SCRAPER',
+      },
+    });
+  }
+
+  return jobs;
 }
 
 export async function fetchLiveJobsFromAts(
@@ -474,17 +535,19 @@ export async function fetchLiveJobsFromAts(
       }
       const html = await res.text();
       const jsonLdJobs = extractJsonLdJobPostings(html, sourceUrl, maxJobs);
-      if (jsonLdJobs.length === 0) {
+      const scrapedJobs =
+        jsonLdJobs.length > 0 ? jsonLdJobs : extractHtmlCareerJobLinks(html, sourceUrl, maxJobs);
+      if (scrapedJobs.length === 0) {
         return {
           jobs: [],
           live: false,
-          error: 'No Schema.org JobPosting JSON-LD blocks found on career page',
+          error: 'No Schema.org JobPosting JSON-LD blocks or job links found on career page',
         };
       }
       return {
-        jobs: jsonLdJobs,
+        jobs: scrapedJobs,
         live: true,
-        allExternalIds: jsonLdJobs.map((j) => j.external_id),
+        allExternalIds: scrapedJobs.map((j) => j.external_id),
       };
     }
 

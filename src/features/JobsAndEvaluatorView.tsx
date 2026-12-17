@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Search, RefreshCw, ExternalLink, Check, AlertCircle, Plus, Briefcase, ArrowUpDown, Loader2 } from 'lucide-react';
+import { Search, RefreshCw, ExternalLink, Check, AlertCircle, Plus, Briefcase, ArrowUpDown, Loader2, Globe, Bot, Copy } from 'lucide-react';
 import { decisionTone, formatSalary } from '../lib/ui.ts';
 
 type SortMode = 'score' | 'newest' | 'priority';
@@ -11,6 +11,8 @@ interface JobsAndEvaluatorProps {
   focusJobId?: string | null;
   onFocusJobConsumed?: () => void;
   onRefreshJobs: () => Promise<void>;
+  onDiscoverJobs?: (query?: string) => Promise<void>;
+  onApplyBot?: (jobId: string, markApplied?: boolean) => Promise<any>;
   onEvaluateJob: (jobId: string) => Promise<void>;
   onSaveJobToPipeline: (jobId: string) => Promise<void>;
   onCreateDraftForJob: (jobId: string, companyId: string) => Promise<void>;
@@ -22,6 +24,8 @@ export const JobsAndEvaluatorView: React.FC<JobsAndEvaluatorProps> = ({
   focusJobId = null,
   onFocusJobConsumed,
   onRefreshJobs,
+  onDiscoverJobs,
+  onApplyBot,
   onEvaluateJob,
   onSaveJobToPipeline,
   onCreateDraftForJob,
@@ -32,7 +36,9 @@ export const JobsAndEvaluatorView: React.FC<JobsAndEvaluatorProps> = ({
   const [sortMode, setSortMode] = useState<SortMode>('score');
   const [selectedJobId, setSelectedJobId] = useState<string | null>(jobs[0]?.id || null);
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
-  const [busyAction, setBusyAction] = useState<'save' | 'eval' | 'draft' | null>(null);
+  const [busyAction, setBusyAction] = useState<'save' | 'eval' | 'draft' | 'bot' | null>(null);
+  const [discovering, setDiscovering] = useState(false);
+  const [botPacket, setBotPacket] = useState<any>(null);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -123,6 +129,57 @@ export const JobsAndEvaluatorView: React.FC<JobsAndEvaluatorProps> = ({
     }
   };
 
+  const handleDiscover = async () => {
+    if (!onDiscoverJobs) return;
+    setDiscovering(true);
+    setActionError(null);
+    setActionFeedback(null);
+    try {
+      await onDiscoverJobs(searchQuery);
+      setActionFeedback('Web scraping discovery completed and filtered against your profile.');
+    } catch (err: any) {
+      setActionError(err.message || 'Web scraping discovery failed.');
+    } finally {
+      setDiscovering(false);
+    }
+  };
+
+  const handleCopyQualifiedLinks = async () => {
+    const qualified = filteredJobs
+      .filter((j) => j.evaluation?.decision === 'QUALIFIED' && (j.apply_url || j.company_career_page))
+      .map((j) => `${j.company_name} — ${j.title} (${j.evaluation.score}): ${j.apply_url || j.company_career_page}`);
+    if (qualified.length === 0) {
+      setActionError('No qualified job links in current view to copy.');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(qualified.join('\n'));
+      setActionFeedback(`Copied ${qualified.length} qualified apply link(s) to clipboard.`);
+    } catch {
+      setActionError('Could not access clipboard.');
+    }
+  };
+
+  const handleBotApply = async (jobId: string, markApplied = false) => {
+    if (!onApplyBot) return;
+    setBusyJobId(jobId);
+    setBusyAction('bot');
+    setActionError(null);
+    setActionFeedback(null);
+    try {
+      const res = await onApplyBot(jobId, markApplied);
+      setBotPacket(res);
+      setActionFeedback(
+        `Apply Bot (${res.bot_status}): packet ready, contact finder & outreach draft triggered, follow-up scheduled.`
+      );
+    } catch (err: any) {
+      setActionError(err.message || 'Apply Bot failed.');
+    } finally {
+      setBusyJobId(null);
+      setBusyAction(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Filter & Search Bar */}
@@ -206,6 +263,29 @@ export const JobsAndEvaluatorView: React.FC<JobsAndEvaluatorProps> = ({
               className="w-full pl-9 pr-3 py-1.5 bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-slate-600"
             />
           </div>
+          {onDiscoverJobs && (
+            <button
+              type="button"
+              disabled={discovering}
+              onClick={handleDiscover}
+              className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 rounded-lg text-xs font-medium text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              {discovering ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Globe className="w-3.5 h-3.5" />
+              )}
+              <span>{discovering ? 'Scraping...' : 'Scrape & Find Jobs'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleCopyQualifiedLinks}
+            className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-xs font-medium text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <Copy className="w-3.5 h-3.5" />
+            <span>Copy Qualified Links</span>
+          </button>
           <button
             type="button"
             onClick={onRefreshJobs}
@@ -500,8 +580,55 @@ export const JobsAndEvaluatorView: React.FC<JobsAndEvaluatorProps> = ({
                         : 'Draft Outreach'}
                     </span>
                   </button>
+
+                  {onApplyBot && (
+                    <button
+                      type="button"
+                      disabled={busyJobId === selectedJob.id}
+                      onClick={() => handleBotApply(selectedJob.id, false)}
+                      className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-medium rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    >
+                      {busyJobId === selectedJob.id && busyAction === 'bot' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Bot className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {busyJobId === selectedJob.id && busyAction === 'bot'
+                          ? 'Running Bot...'
+                          : 'Apply Bot & Workflow'}
+                      </span>
+                    </button>
+                  )}
                 </div>
               </div>
+
+              {botPacket && botPacket.application?.job_id === selectedJob.id && (
+                <div className="p-3 rounded-lg bg-emerald-950/20 border border-emerald-800/50 text-xs space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-emerald-300">
+                      Apply Bot Ready ({botPacket.bot_status})
+                    </span>
+                    {botPacket.apply_url && (
+                      <a
+                        href={botPacket.apply_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-indigo-400 hover:underline inline-flex items-center gap-1"
+                      >
+                        <span>Open Application Form</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                  <p className="text-slate-300">
+                    Prefilled for <span className="font-medium">{botPacket.prefilled_packet?.full_name}</span> ·{' '}
+                    {botPacket.contacts_found} contact(s) · Outreach draft{' '}
+                    {botPacket.outreach_draft ? 'created (Pending Approval)' : 'skipped'} · Follow-up{' '}
+                    {String(botPacket.follow_up_at || '').slice(0, 10)}
+                  </p>
+                </div>
+              )}
 
               {/* Stage 1: Hard Filter Verification */}
               {selectedJob.evaluation && (
