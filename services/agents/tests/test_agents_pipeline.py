@@ -78,6 +78,47 @@ class TestAgentsPipeline(unittest.TestCase):
         self.assertFalse(res["hard_filters"]["work_mode_eligible"])
         self.assertEqual(res["decision"], "REJECTED")
 
+    def test_word_boundary_skill_matching_and_currency_and_geographies(self):
+        job = {
+            "id": "job-3",
+            "title": "Backend Software Engineer",
+            "description": "Work on distributed algorithms with PostgreSQL and Python.",
+            "work_mode": "HYBRID",
+            "country_code": "IN",
+            "experience_min": 1.0,
+            "salary_max": 120000,
+            "salary_currency": "USD",
+        }
+        prefs = {
+            "maximum_experience": 2.0,
+            "minimum_salary": 100000,
+            "salary_currency": "USD",
+            "geographies": ["IN"],
+        }
+        res = evaluate_job_contract(job, ["Go", "SQL", "Python"], prefs)
+        # remote_only defaults to False, so HYBRID is eligible
+        self.assertTrue(res["hard_filters"]["work_mode_eligible"])
+        self.assertTrue(res["hard_filters"]["location_eligible"])
+        self.assertTrue(res["hard_filters"]["salary_eligible"])
+        # "Go" must NOT match "algorithms", "SQL" must NOT match "PostgreSQL"
+        self.assertEqual(res["matched_skills"], ["Python"])
+        self.assertEqual(res["missing_skills"], ["Go", "SQL"])
+
+    def test_geographies_rejects_non_matching_onsite_country(self):
+        job = {
+            "id": "job-4",
+            "title": "Backend Software Engineer",
+            "description": "Onsite role in Germany.",
+            "work_mode": "ONSITE",
+            "country_code": "DE",
+            "experience_min": 1.0,
+            "salary_max": None,
+        }
+        prefs = {"geographies": ["IN", "US"], "remote_only": False}
+        res = evaluate_job_contract(job, ["Python"], prefs)
+        self.assertFalse(res["hard_filters"]["location_eligible"])
+        self.assertEqual(res["decision"], "REJECTED")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1601,7 +1601,9 @@ export class JobHuntStore {
       // Live polling only (no mock/fallback job injection)
       if (!useLiveNetwork) continue;
 
-      const liveResult = await fetchLiveJobsFromAts(src.ats_provider, src.source_url, 4);
+      const configuredMaxJobs = Number(process.env.ATS_MAX_JOBS_PER_SOURCE);
+      const maxJobs = Number.isFinite(configuredMaxJobs) && configuredMaxJobs > 0 ? Math.floor(configuredMaxJobs) : 8;
+      const liveResult = await fetchLiveJobsFromAts(src.ats_provider, src.source_url, maxJobs);
 
       if (!liveResult.live) {
         // Honest failure accounting: preserve streak, mark DEGRADED at >= 3.
