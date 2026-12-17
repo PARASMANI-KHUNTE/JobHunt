@@ -767,6 +767,7 @@ export default function App() {
               {activeSection === 'jobs' && (
                 <JobsAndEvaluatorView
                   jobs={jobs}
+                  profile={profile}
                   focusJobId={focusJobId}
                   onFocusJobConsumed={() => setFocusJobId(null)}
                   onRefreshJobs={handlePollLiveAts}

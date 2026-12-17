@@ -6,6 +6,7 @@ type SortMode = 'score' | 'newest' | 'priority';
 
 interface JobsAndEvaluatorProps {
   jobs: any[];
+  profile?: any;
   /** Cross-section deep link: select & reveal this job when set. */
   focusJobId?: string | null;
   onFocusJobConsumed?: () => void;
@@ -17,6 +18,7 @@ interface JobsAndEvaluatorProps {
 
 export const JobsAndEvaluatorView: React.FC<JobsAndEvaluatorProps> = ({
   jobs,
+  profile,
   focusJobId = null,
   onFocusJobConsumed,
   onRefreshJobs,
@@ -145,7 +147,7 @@ export const JobsAndEvaluatorView: React.FC<JobsAndEvaluatorProps> = ({
           </div>
 
           <div className="flex items-center gap-1 p-1 bg-slate-900 border border-slate-800 rounded-lg">
-            {(['ALL', 'REMOTE', 'ONSITE'] as const).map((wm) => (
+            {(['ALL', 'REMOTE', 'HYBRID', 'ONSITE'] as const).map((wm) => (
               <button
                 key={wm}
                 type="button"
@@ -156,7 +158,13 @@ export const JobsAndEvaluatorView: React.FC<JobsAndEvaluatorProps> = ({
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                {wm === 'ALL' ? 'Any Mode' : wm === 'REMOTE' ? 'Remote Only' : 'Onsite'}
+                {wm === 'ALL'
+                  ? 'Any Mode'
+                  : wm === 'REMOTE'
+                  ? 'Remote Only'
+                  : wm === 'HYBRID'
+                  ? 'Hybrid'
+                  : 'Onsite'}
               </button>
             ))}
           </div>
@@ -590,11 +598,30 @@ export const JobsAndEvaluatorView: React.FC<JobsAndEvaluatorProps> = ({
                       </span>
                     </div>
                     {selectedJob.evaluation.missing_skills?.length > 0 && (
-                      <div>
-                        <span className="text-slate-400">Unmatched / Bonus Skills: </span>
-                        <span className="text-amber-400">
-                          {selectedJob.evaluation.missing_skills.join(' · ')}
-                        </span>
+                      <div className="space-y-1.5">
+                        <div>
+                          <span className="text-slate-400">Skill Gaps to Address: </span>
+                          <span className="text-amber-400 font-medium">
+                            {selectedJob.evaluation.missing_skills.join(' · ')}
+                          </span>
+                        </div>
+                        {Array.isArray(profile?.work_experience) &&
+                          profile.work_experience.length > 0 && (
+                            <div className="p-2 rounded bg-slate-900/70 border border-slate-800 text-slate-300">
+                              <span className="text-slate-400 block mb-1">
+                                Relevant Work Experience ({profile.work_experience.length} roles):
+                              </span>
+                              <ul className="list-disc list-inside space-y-0.5">
+                                {profile.work_experience.slice(0, 2).map((we: any, idx: number) => (
+                                  <li key={idx}>
+                                    {we.title || 'Engineer'}
+                                    {we.company ? ` at ${we.company}` : ''}
+                                    {we.duration_years ? ` (${we.duration_years} yrs)` : ''}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
                       </div>
                     )}
                     <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 text-slate-300 leading-relaxed">

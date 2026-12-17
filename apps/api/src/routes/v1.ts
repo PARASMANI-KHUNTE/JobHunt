@@ -4,7 +4,13 @@ import { dbStore } from '../database/store.ts';
 import { isSafeExternalUrl, getCompanyCareerPage, getCareerPageUrl } from '../services/coreEngine.ts';
 import { buildMailClientLinks } from '../services/mailer.ts';
 import { probeLiveCompanyAts } from '../services/atsLiveAdapter.ts';
-import { ApplicationStatus, AtsProvider } from '../../../../packages/contracts/src/index.ts';
+import {
+  ApplicationStatus,
+  AtsProvider,
+  ProfileUpdateSchema,
+  PreferencesUpdateSchema,
+  CreateCompanySchema,
+} from '../../../../packages/contracts/src/index.ts';
 
 export const v1Router = Router();
 
@@ -102,6 +108,18 @@ v1Router.get('/profile', (_req: Request, res: Response) => {
 
 v1Router.put('/profile', (req: Request, res: Response) => {
   try {
+    const parsed = ProfileUpdateSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      const firstIssue = parsed.error.issues[0];
+      return sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        firstIssue?.message || 'Invalid profile update payload',
+        parsed.error.issues
+      );
+    }
+
     const {
       full_name,
       headline,
@@ -112,34 +130,16 @@ v1Router.put('/profile', (req: Request, res: Response) => {
       preferences,
       work_experience,
       education,
-    } = req.body || {};
-
-    if (full_name !== undefined && (!full_name || String(full_name).trim().length === 0)) {
-      return sendError(res, 400, 'VALIDATION_ERROR', 'Candidate full_name cannot be empty');
-    }
-
-    if (
-      experience_years !== undefined &&
-      (Number.isNaN(Number(experience_years)) || Number(experience_years) < 0)
-    ) {
-      return sendError(res, 400, 'VALIDATION_ERROR', 'experience_years must be a non-negative number');
-    }
-
-    if (work_experience !== undefined && !Array.isArray(work_experience)) {
-      return sendError(res, 400, 'VALIDATION_ERROR', 'work_experience must be an array');
-    }
-    if (education !== undefined && !Array.isArray(education)) {
-      return sendError(res, 400, 'VALIDATION_ERROR', 'education must be an array');
-    }
+    } = parsed.data;
 
     const updates: Parameters<typeof dbStore.updateProfile>[1] = {
-      ...(full_name !== undefined ? { full_name: String(full_name).trim() } : {}),
-      ...(headline !== undefined ? { headline: String(headline).trim() } : {}),
-      ...(summary !== undefined ? { summary: String(summary).trim() } : {}),
-      ...(experience_years !== undefined ? { experience_years: Number(experience_years) } : {}),
+      ...(full_name !== undefined ? { full_name } : {}),
+      ...(headline !== undefined ? { headline: headline.trim() } : {}),
+      ...(summary !== undefined ? { summary: summary.trim() } : {}),
+      ...(experience_years !== undefined ? { experience_years } : {}),
       ...(resume_url !== undefined ? { resume_url } : {}),
-      ...(resume_text !== undefined ? { resume_text: String(resume_text) } : {}),
-      ...(preferences !== undefined ? { preferences } : {}),
+      ...(resume_text !== undefined ? { resume_text } : {}),
+      ...(preferences !== undefined ? { preferences: preferences as any } : {}),
       ...(work_experience !== undefined ? { work_experience } : {}),
       ...(education !== undefined ? { education } : {}),
     };
@@ -346,56 +346,20 @@ v1Router.delete('/profile/skills/:id', (req: Request, res: Response) => {
   res.json({ data: { deleted: true } });
 });
 
-function normalizePreferencesInput(raw: any): Record<string, any> {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('preferences must be an object');
-  }
-  const out: Record<string, any> = {};
-  if ('target_roles' in raw) {
-    if (!Array.isArray(raw.target_roles) || raw.target_roles.some((v: any) => typeof v !== 'string')) {
-      throw new Error('preferences.target_roles must be an array of strings');
-    }
-    out.target_roles = raw.target_roles.map((v: string) => v.trim()).filter(Boolean);
-  }
-  if ('geographies' in raw) {
-    if (!Array.isArray(raw.geographies) || raw.geographies.some((v: any) => typeof v !== 'string')) {
-      throw new Error('preferences.geographies must be an array of strings');
-    }
-    out.geographies = raw.geographies.map((v: string) => v.trim().toUpperCase()).filter(Boolean);
-  }
-  if ('remote_only' in raw) {
-    if (typeof raw.remote_only !== 'boolean') throw new Error('preferences.remote_only must be a boolean');
-    out.remote_only = raw.remote_only;
-  }
-  if ('minimum_salary' in raw) {
-    const n = Number(raw.minimum_salary);
-    if (!Number.isFinite(n) || n < 0) throw new Error('preferences.minimum_salary must be a non-negative number');
-    out.minimum_salary = n;
-  }
-  if ('salary_currency' in raw) {
-    const c = String(raw.salary_currency || '').toUpperCase();
-    if (c !== 'INR' && c !== 'USD') throw new Error('preferences.salary_currency must be INR or USD');
-    out.salary_currency = c;
-  }
-  if ('maximum_experience' in raw) {
-    const n = Number(raw.maximum_experience);
-    if (!Number.isFinite(n) || n < 0) throw new Error('preferences.maximum_experience must be a non-negative number');
-    out.maximum_experience = n;
-  }
-  if ('telegram_alerts_enabled' in raw) {
-    if (typeof raw.telegram_alerts_enabled !== 'boolean') throw new Error('preferences.telegram_alerts_enabled must be a boolean');
-    out.telegram_alerts_enabled = raw.telegram_alerts_enabled;
-  }
-  if ('telegram_chat_id' in raw) {
-    if (typeof raw.telegram_chat_id !== 'string') throw new Error('preferences.telegram_chat_id must be a string');
-    out.telegram_chat_id = raw.telegram_chat_id.trim();
-  }
-  return out;
-}
-
 v1Router.put('/profile/preferences', (req: Request, res: Response) => {
   try {
-    const preferences = normalizePreferencesInput(req.body || {});
+    const parsed = PreferencesUpdateSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      const firstIssue = parsed.error.issues[0];
+      return sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        firstIssue?.message || 'Invalid preferences payload',
+        parsed.error.issues
+      );
+    }
+    const preferences = parsed.data;
     const updated = dbStore.updateProfile(dbStore.defaultUserId, { preferences: preferences as any });
     for (const job of dbStore.jobs.values()) {
       if (job.status === 'ACTIVE') {
@@ -459,6 +423,18 @@ v1Router.get('/companies', (req: Request, res: Response) => {
 
 v1Router.post('/companies', (req: Request, res: Response) => {
   try {
+    const parsed = CreateCompanySchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      const firstIssue = parsed.error.issues[0];
+      return sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        firstIssue?.message || 'Invalid company payload',
+        parsed.error.issues
+      );
+    }
+
     const {
       name,
       website,
@@ -474,11 +450,7 @@ v1Router.post('/companies', (req: Request, res: Response) => {
       funding_amount,
       currency,
       source_url,
-    } = req.body || {};
-
-    if (!name || !String(name).trim()) {
-      return sendError(res, 400, 'VALIDATION_ERROR', 'Company name is required');
-    }
+    } = parsed.data;
 
     if (website) {
       const check = isSafeExternalUrl(String(website));

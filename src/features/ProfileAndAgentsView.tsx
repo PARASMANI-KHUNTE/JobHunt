@@ -78,6 +78,25 @@ export const ProfileAndAgentsView: React.FC<ProfileAndAgentsProps> = ({
   const [maxExp, setMaxExp] = useState(
     String(profile?.preferences?.maximum_experience ?? 99)
   );
+  const [targetRoles, setTargetRoles] = useState(
+    Array.isArray(profile?.preferences?.target_roles)
+      ? profile.preferences.target_roles.join(', ')
+      : ''
+  );
+  const [geographies, setGeographies] = useState(
+    Array.isArray(profile?.preferences?.geographies)
+      ? profile.preferences.geographies.join(', ')
+      : ''
+  );
+  const [salaryCurrency, setSalaryCurrency] = useState(
+    String(profile?.preferences?.salary_currency || 'INR')
+  );
+  const [telegramEnabled, setTelegramEnabled] = useState<boolean>(
+    Boolean(profile?.preferences?.telegram_alerts_enabled ?? false)
+  );
+  const [telegramChatId, setTelegramChatId] = useState(
+    String(profile?.preferences?.telegram_chat_id || '')
+  );
 
   // Re-sync form fields whenever the profile loads or its version changes (e.g. after a
   // resume import or an external update) so the form never shows stale data.
@@ -90,6 +109,19 @@ export const ProfileAndAgentsView: React.FC<ProfileAndAgentsProps> = ({
     setRemoteOnly(profile?.preferences?.remote_only ?? false);
     setMinSalary(String(profile?.preferences?.minimum_salary ?? 0));
     setMaxExp(String(profile?.preferences?.maximum_experience ?? 99));
+    setTargetRoles(
+      Array.isArray(profile?.preferences?.target_roles)
+        ? profile.preferences.target_roles.join(', ')
+        : ''
+    );
+    setGeographies(
+      Array.isArray(profile?.preferences?.geographies)
+        ? profile.preferences.geographies.join(', ')
+        : ''
+    );
+    setSalaryCurrency(String(profile?.preferences?.salary_currency || 'INR'));
+    setTelegramEnabled(Boolean(profile?.preferences?.telegram_alerts_enabled ?? false));
+    setTelegramChatId(String(profile?.preferences?.telegram_chat_id || ''));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profileVersion, profile?.id]);
 
@@ -243,6 +275,17 @@ export const ProfileAndAgentsView: React.FC<ProfileAndAgentsProps> = ({
           remote_only: remoteOnly,
           minimum_salary: Number(minSalary),
           maximum_experience: Number(maxExp),
+          salary_currency: salaryCurrency,
+          target_roles: targetRoles
+            .split(',')
+            .map((s: string) => s.trim())
+            .filter(Boolean),
+          geographies: geographies
+            .split(',')
+            .map((s: string) => s.trim().toUpperCase())
+            .filter(Boolean),
+          telegram_alerts_enabled: telegramEnabled,
+          telegram_chat_id: telegramChatId.trim(),
         },
       });
       setFeedback(
@@ -803,10 +846,10 @@ export const ProfileAndAgentsView: React.FC<ProfileAndAgentsProps> = ({
                 Deterministic Hard-Filter Thresholds
               </h3>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
                 <div>
                   <label className="block text-slate-300 font-medium mb-1">
-                    Minimum Target Salary (INR)
+                    Minimum Target Salary
                   </label>
                   <input
                     type="number"
@@ -814,6 +857,22 @@ export const ProfileAndAgentsView: React.FC<ProfileAndAgentsProps> = ({
                     onChange={(e) => setMinSalary(e.target.value)}
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-slate-100 font-mono tabular-nums"
                   />
+                </div>
+
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">
+                    Salary Currency
+                  </label>
+                  <select
+                    value={salaryCurrency}
+                    onChange={(e) => setSalaryCurrency(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-slate-100"
+                  >
+                    <option value="INR">INR (₹)</option>
+                    <option value="USD">USD ($)</option>
+                    <option value="EUR">EUR (€)</option>
+                    <option value="GBP">GBP (£)</option>
+                  </select>
                 </div>
 
                 <div>
@@ -839,6 +898,61 @@ export const ProfileAndAgentsView: React.FC<ProfileAndAgentsProps> = ({
                     />
                     <span>Strict Remote-Only Filter</span>
                   </label>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">
+                    Target Roles (comma-separated)
+                  </label>
+                  <input
+                    type="text"
+                    value={targetRoles}
+                    onChange={(e) => setTargetRoles(e.target.value)}
+                    placeholder="Backend Engineer, Full Stack Engineer"
+                    className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-slate-100"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">
+                    Target Geographies (e.g. GLOBAL, IN, US)
+                  </label>
+                  <input
+                    type="text"
+                    value={geographies}
+                    onChange={(e) => setGeographies(e.target.value)}
+                    placeholder="GLOBAL, IN, US"
+                    className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-slate-100 uppercase"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                <div className="flex items-center">
+                  <label className="flex items-center gap-2 cursor-pointer text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={telegramEnabled}
+                      onChange={(e) => setTelegramEnabled(e.target.checked)}
+                      className="rounded border-slate-700"
+                    />
+                    <span>Enable Telegram Job &amp; Follow-up Alerts</span>
+                  </label>
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">
+                    Telegram Chat ID
+                  </label>
+                  <input
+                    type="text"
+                    value={telegramChatId}
+                    onChange={(e) => setTelegramChatId(e.target.value)}
+                    placeholder="e.g. 123456789"
+                    disabled={!telegramEnabled}
+                    className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-slate-100 disabled:opacity-50"
+                  />
                 </div>
               </div>
             </div>
