@@ -132,13 +132,14 @@ def evaluate_job_contract(
     experience_eligible = True if job_exp_min is None else (float(job_exp_min) <= max_exp)
 
     # Unknown salary (None) is NEVER treated as zero or a rejection
+    currency_to_inr = {"INR": 1.0, "USD": 84.0, "EUR": 90.0, "GBP": 105.0}
     salary_max = job.get("salary_max")
     salary_eligible = True
     if salary_max is not None and float(salary_max) > 0:
         job_currency = str(job.get("salary_currency") or "INR").upper()
         pref_currency = str(prefs.get("salary_currency") or "INR").upper()
-        salary_in_inr = float(salary_max) * 84.0 if job_currency == "USD" else float(salary_max)
-        min_in_inr = min_salary * 84.0 if pref_currency == "USD" else min_salary
+        salary_in_inr = float(salary_max) * currency_to_inr.get(job_currency, 1.0)
+        min_in_inr = min_salary * currency_to_inr.get(pref_currency, 1.0)
         if salary_in_inr < min_in_inr * 0.8:
             salary_eligible = False
 
