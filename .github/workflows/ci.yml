@@ -65,6 +65,9 @@ jobs:
           JWT_SECRET: ${{ secrets.CI_JWT_SECRET || 'ci-test-jwt-secret-minimum-32-chars-long' }}
         run: npm test
 
+      - name: Install Python Agent Dependencies
+        run: python -m pip install --upgrade pip && pip install -r services/agents/requirements.txt
+
       - name: Run Python Worker Tests & Health Check
         env:
           DATABASE_URL: postgresql://jobhunt:${{ secrets.CI_POSTGRES_PASSWORD || 'ci-test-secure-placeholder-pw' }}@localhost:5432/jobhunt_os

@@ -103,6 +103,14 @@ def is_safe_external_url(url_str: str) -> bool:
         return False
 
 
+def _word_boundary_skill_match(skill: str, normalized_text: str) -> bool:
+    """Match a skill using normalized word boundaries to avoid substring false positives."""
+    norm_skill = re.sub(r"\.js\b", "js", skill.strip().lower())
+    if not norm_skill:
+        return False
+    return bool(re.search(rf"\b{re.escape(norm_skill)}\b", normalized_text))
+
+
 def evaluate_job_contract(
     job: Dict[str, Any],
     candidate_skills: List[str],
@@ -111,10 +119,11 @@ def evaluate_job_contract(
     """
     Agent 04 — Deterministic Hard Filters + 100-point Weighted Scorer
     """
+    prefs = preferences or {}
     work_mode = job.get("work_mode", "UNKNOWN")
-    remote_only = bool(preferences.get("remote_only", True))
-    max_exp = float(preferences.get("maximum_experience", 2.0))
-    min_salary = float(preferences.get("minimum_salary", 700000.0))
+    remote_only = bool(prefs.get("remote_only", False))
+    max_exp = float(prefs.get("maximum_experience", 2.0))
+    min_salary = float(prefs.get("minimum_salary", 700000.0))
 
     # Unknown work_mode is NEVER treated as REMOTE
     work_mode_eligible = (work_mode == "REMOTE") if remote_only else True
@@ -126,9 +135,11 @@ def evaluate_job_contract(
     salary_max = job.get("salary_max")
     salary_eligible = True
     if salary_max is not None and float(salary_max) > 0:
-        currency = job.get("salary_currency", "INR")
-        normalized_inr = float(salary_max) * 84.0 if currency == "USD" else float(salary_max)
-        if normalized_inr < min_salary * 0.8:
+        job_currency = str(job.get("salary_currency") or "INR").upper()
+        pref_currency = str(prefs.get("salary_currency") or "INR").upper()
+        salary_in_inr = float(salary_max) * 84.0 if job_currency == "USD" else float(salary_max)
+        min_in_inr = min_salary * 84.0 if pref_currency == "USD" else min_salary
+        if salary_in_inr < min_in_inr * 0.8:
             salary_eligible = False
 
     title_lower = (job.get("title") or "").lower()
@@ -137,10 +148,22 @@ def evaluate_job_contract(
         for kw in ("backend", "full stack", "fullstack", "software engineer", "platform", "developer")
     )
 
-    location_eligible = True
     desc_lower = (job.get("description") or "").lower()
-    if "us citizens only" in desc_lower or "onsite munich" in desc_lower:
-        location_eligible = False
+    geographies = [str(g) for g in (prefs.get("geographies") or [])]
+    country_code = job.get("country_code")
+    is_target_country = (
+        not country_code
+        or country_code in geographies
+        or "GLOBAL" in geographies
+    )
+    supports_global_remote = (
+        work_mode == "REMOTE"
+        and not re.search(
+            r"us\s+only|us\s+citizens\s+only|united\s+states\s+only|eu\s+citizens\s+only|uk\s+residents\s+only|onsite\s+munich",
+            desc_lower,
+        )
+    )
+    location_eligible = is_target_country or supports_global_remote
 
     hard_filters = {
         "location_eligible": location_eligible,
@@ -150,7 +173,8 @@ def evaluate_job_contract(
         "salary_eligible": salary_eligible,
     }
 
-    matched = [s for s in candidate_skills if s.lower() in f"{title_lower} {desc_lower}"]
+    title_and_desc_norm = re.sub(r"\.js\b", "js", f"{title_lower} {desc_lower}")
+    matched = [s for s in candidate_skills if _word_boundary_skill_match(s, title_and_desc_norm)]
     missing = [s for s in candidate_skills if s not in matched]
 
     tech_score = min(30, int(round((len(matched) / max(1, min(4, len(candidate_skills)))) * 30)))

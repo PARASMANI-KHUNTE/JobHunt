@@ -99,6 +99,8 @@ function hostMatches(url: string, domain: string): boolean {
   }
 }
 
+const MAX_DESCRIPTION_CHARS = 16000;
+
 export async function fetchLiveJobsFromAts(
   atsProvider: string,
   sourceUrl: string,
@@ -140,7 +142,7 @@ export async function fetchLiveJobsFromAts(
         return {
           external_id: `gh-${j.id}`,
           title: String(j.title || 'Software Engineer').trim(),
-          description: sanitized.slice(0, 1200) || `${j.title} at ${j.company_name || 'Company'}`,
+          description: sanitized.slice(0, MAX_DESCRIPTION_CHARS) || `${j.title} at ${j.company_name || 'Company'}`,
           location: locName,
           country_code: inferCountryCode(locName),
           work_mode: inferWorkMode(locName, sanitized),
@@ -192,7 +194,7 @@ export async function fetchLiveJobsFromAts(
         return {
           external_id: `ashby-${j.id}`,
           title: String(j.title || 'Software Engineer').trim(),
-          description: sanitized.slice(0, 1200) || String(j.title),
+          description: sanitized.slice(0, MAX_DESCRIPTION_CHARS) || String(j.title),
           location: locName,
           country_code: inferCountryCode(locName),
           work_mode: inferWorkMode(locName, sanitized, Boolean(j.isRemote)),
@@ -239,7 +241,7 @@ export async function fetchLiveJobsFromAts(
         return {
           external_id: `lever-${j.id}`,
           title: String(j.text || 'Software Engineer').trim(),
-          description: sanitized.slice(0, 1200) || String(j.text),
+          description: sanitized.slice(0, MAX_DESCRIPTION_CHARS) || String(j.text),
           location: locName,
           country_code: inferCountryCode(locName),
           work_mode: inferWorkMode(locName, sanitized, j.workplaceType === 'remote'),
