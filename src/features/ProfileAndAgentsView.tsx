@@ -225,6 +225,7 @@ export const ProfileAndAgentsView: React.FC<ProfileAndAgentsProps> = ({
         summary: rSummary,
         experience_years: Number(rYears) || 0,
         resume_text: rawResumeText,
+        replace_skills: true,
         work_experience: reviewWork
           .filter((w) => w.include)
           .map(({ include: _include, ...w }) => w),

@@ -445,7 +445,8 @@ export function extractEducation(text: string): ParsedEducation[] {
 
 export function extractExperienceYears(
   text: string,
-  earliestStart: string | null
+  earliestStart: string | null,
+  workExperience: ParsedWorkExperience[] = []
 ): { years: number; source: 'stated' | 'computed' | 'default' } {
   // 1) Direct phrase: "3+ years of experience"
   const phraseRe =
@@ -457,7 +458,21 @@ export function extractExperienceYears(
   }
   if (best > 0) return { years: best, source: 'stated' };
 
-  // 2) Computed from earliest dated entry
+  // 2) If work entries were extracted and none is an ongoing non-internship role,
+  // sum actual durations instead of inflating across college/study gaps to today.
+  if (workExperience.length > 0) {
+    const hasCurrentNonIntern = workExperience.some(
+      (entry) => entry.current && !/\bintern(?:ship)?\b/i.test(entry.title || '')
+    );
+    if (!hasCurrentNonIntern) {
+      const summed = workExperience.reduce((acc, entry) => acc + (Number(entry.duration_years) || 0), 0);
+      if (summed > 0) {
+        return { years: Math.round(summed * 10) / 10, source: 'computed' };
+      }
+    }
+  }
+
+  // 3) Computed from earliest dated entry when actively employed (or unparsed dated span)
   if (earliestStart) {
     const ym = earliestStart.match(
       /((?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s*)?((?:19|20)\d{2})/i
@@ -525,7 +540,7 @@ export function parseResumeText(rawText: string): ParsedResume {
   const skills = extractSkills(text);
   const { entries: work_experience, earliest_start } = extractWorkExperience(text);
   const education = extractEducation(text);
-  const { years, source } = extractExperienceYears(text, earliest_start);
+  const { years, source } = extractExperienceYears(text, earliest_start, work_experience);
 
   const parsed: ParsedResume = {
     full_name,

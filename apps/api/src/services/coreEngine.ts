@@ -485,7 +485,7 @@ export function evaluateJobAgainstProfile(
   const { sanitized: cleanDesc } = sanitizeUntrustedText(job.description || '');
   const fullTextLower = `${job.title} ${cleanDesc}`.toLowerCase();
 
-  // Extract common technical skills mentioned in the job description
+  // Extract concrete technical skills mentioned in the job title/description
   const knownSkillCatalog = [
     'Node.js',
     'TypeScript',
@@ -504,29 +504,126 @@ export function evaluateJobAgainstProfile(
     'Next.js',
     'Express',
     'SQL',
+    'Java',
+    'Spring Boot',
+    'Spring',
+    'C++',
+    'C#',
+    '.NET',
+    'PHP',
+    'Laravel',
+    'Ruby',
+    'Rails',
+    'Scala',
+    'Kotlin',
+    'Swift',
+    'Django',
+    'Flask',
+    'NestJS',
+    'Angular',
+    'Vue.js',
+    'Svelte',
+    'Flutter',
+    'React Native',
+    'Tailwind CSS',
+    'HTML',
+    'CSS',
+    'MySQL',
+    'SQLite',
+    'Oracle',
+    'DynamoDB',
+    'Elasticsearch',
+    'Firebase',
+    'Supabase',
+    'GCP',
+    'Azure',
+    'Terraform',
+    'Linux',
+    'CI/CD',
+    'Kafka',
+    'RabbitMQ',
+    'PyTorch',
+    'TensorFlow',
+    'Scikit-learn',
+    'Pandas',
+    'NumPy',
+    'LangChain',
+    'LangGraph',
+    'OpenAI',
+    'LLMs',
+    'RAG',
+    'Machine Learning',
+    'Deep Learning',
+    'Data Science',
+    'NLP',
+    'Computer Vision',
+    'Power BI',
+    'Tableau',
+    'Selenium',
+    'Playwright',
+    'Jest',
+    'Pytest',
+    'Android',
+    'iOS',
+    'Solidity',
+    'Blockchain',
   ];
 
-  // Match on normalized, word-bounded tokens only. A raw `includes()` check
-  // produced substring false positives ("Go" inside "algorithms", "AWS"
-  // inside "laws", "SQL" inside "PostgreSQL"), inflating required-skill sets.
+  // Match on normalized, word-bounded tokens only so substrings don't false-match
+  // ("Go" inside "algorithms", "SQL" inside "PostgreSQL"), while supporting symbols like C++ / C# / .NET.
   const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const titleAndDescNorm = fullTextLower.replace(/\.js\b/g, 'js');
-  const requiredSkillsInJob = knownSkillCatalog.filter((sk) => {
-    const norm = escapeRegExp(normalizeSkill(sk));
-    if (!norm) return false;
-    return new RegExp(`\\b${norm}\\b`, 'i').test(titleAndDescNorm);
-  });
+  const skillMatchKey = (rawSkill: string) => {
+    const rawLower = String(rawSkill || '').trim().toLowerCase();
+    if (rawLower === 'c++' || rawLower === 'c#' || rawLower === '.net') return rawLower;
+    return normalizeSkill(rawSkill);
+  };
+  const textContainsSkill = (haystackNorm: string, haystackRaw: string, rawSkill: string): boolean => {
+    const rawLower = String(rawSkill || '').trim().toLowerCase();
+    if (rawLower.includes(' ') || /[+#./-]/.test(rawLower)) {
+      const pattern = escapeRegExp(rawLower).replace(/\s+/g, '\\s+');
+      if (new RegExp(`(?:^|[^a-z0-9_])${pattern}(?=[^a-z0-9_]|$)`, 'i').test(haystackRaw)) {
+        return true;
+      }
+    }
+    const norm = normalizeSkill(rawSkill);
+    if (!norm || norm.length < 2) return false;
+    const escaped = escapeRegExp(norm);
+    return new RegExp(`(?:^|[^a-z0-9_])${escaped}(?=[^a-z0-9_]|$)`, 'i').test(haystackNorm);
+  };
 
+  const requiredSkillsInJob = knownSkillCatalog.filter((sk) =>
+    textContainsSkill(titleAndDescNorm, fullTextLower, sk)
+  );
+
+  const candidateSkillKeySet = new Set(candidateSkills.map((s) => skillMatchKey(s.skill_name)));
   const candidateSkillNormSet = new Set(candidateSkills.map((s) => s.normalized_skill));
 
   const matchedSkills: string[] = [];
   const missingSkills: string[] = [];
+  const matchedKeySet = new Set<string>();
 
   for (const jobSkill of requiredSkillsInJob) {
-    if (candidateSkillNormSet.has(normalizeSkill(jobSkill))) {
+    const key = skillMatchKey(jobSkill);
+    const norm = normalizeSkill(jobSkill);
+    const isMatched =
+      candidateSkillKeySet.has(key) ||
+      (norm.length >= 2 && candidateSkillNormSet.has(norm));
+    if (isMatched) {
       matchedSkills.push(jobSkill);
+      matchedKeySet.add(key);
     } else {
       missingSkills.push(jobSkill);
+    }
+  }
+
+  // Also credit niche/domain skills from the candidate's resume mentioned directly in the JD
+  for (const candSkill of candidateSkills) {
+    const key = skillMatchKey(candSkill.skill_name);
+    if (matchedKeySet.has(key)) continue;
+    if (textContainsSkill(titleAndDescNorm, fullTextLower, candSkill.skill_name)) {
+      matchedSkills.push(candSkill.skill_name);
+      matchedKeySet.add(key);
     }
   }
 
@@ -556,7 +653,7 @@ export function evaluateJobAgainstProfile(
 
   // 2. Experience compatibility.
   // Also scan description/title when job.experience_min is missing so "4+ years"
-  // listings never slip through as null.
+  // or Senior/Lead listings never slip through as null.
   let effectiveJobExpMin = job.experience_min;
   if (effectiveJobExpMin === null) {
     const expMatch =
@@ -565,6 +662,13 @@ export function evaluateJobAgainstProfile(
     if (expMatch) {
       const parsedMin = Number(expMatch[1]);
       if (Number.isFinite(parsedMin)) effectiveJobExpMin = parsedMin;
+    }
+  }
+  if (effectiveJobExpMin === null) {
+    if (/\b(?:staff|principal|architect|head\s+of|director|vp)\b/i.test(job.title)) {
+      effectiveJobExpMin = 6;
+    } else if (/\b(?:senior|sr\.?|lead|manager)\b/i.test(job.title)) {
+      effectiveJobExpMin = 4;
     }
   }
   const maxAllowedExp = Math.max(profileExp, prefs.maximum_experience);
@@ -582,19 +686,66 @@ export function evaluateJobAgainstProfile(
   const locationEligible = isTargetCountry || supportsGlobalRemote;
 
   // 4. Role eligibility:
+  const targetRoles = Array.isArray(prefs?.target_roles) ? prefs.target_roles : [];
   const roleKeywords = [
     'backend',
     'full stack',
     'fullstack',
+    'frontend',
+    'front end',
     'software engineer',
+    'software developer',
     'platform engineer',
     'api engineer',
     'product engineer',
     'founding engineer',
+    'web developer',
+    'ai engineer',
+    'ml engineer',
+    'machine learning',
+    'data engineer',
+    'data analyst',
+    'data scientist',
+    'devops',
+    'cloud engineer',
+    'mobile developer',
+    'android developer',
+    'ios developer',
+    'sde',
+    'swe',
     'developer',
   ];
   const titleLower = job.title.toLowerCase();
-  const roleEligible = roleKeywords.some((kw) => titleLower.includes(kw));
+  const extractMeaningfulTokens = (text: string): string[] =>
+    String(text || '')
+      .toLowerCase()
+      .split(/[^a-z0-9+#]+/)
+      .filter(
+        (tok) =>
+          tok.length >= 2 &&
+          !['and', 'or', 'the', 'for', 'with', 'in', 'of', 'to', 'at', 'jr', 'sr', 'remote', 'india'].includes(
+            tok
+          )
+      );
+  const roleSources =
+    targetRoles.length > 0
+      ? targetRoles
+      : profile.headline
+        ? [profile.headline]
+        : [];
+  const targetRoleTokenMatch = roleSources.some((tr) => {
+    const tokens = extractMeaningfulTokens(tr);
+    if (tokens.length === 0) return false;
+    const specialized = tokens.filter((t) => !['developer', 'engineer', 'intern', 'software'].includes(t));
+    if (specialized.length > 0) {
+      return specialized.some((t) => titleLower.includes(t));
+    }
+    return tokens.every((t) => titleLower.includes(t));
+  });
+  const roleEligible =
+    targetRoleTokenMatch ||
+    roleKeywords.some((kw) => titleLower.includes(kw)) ||
+    (/\bintern(?:ship)?\b/i.test(titleLower) && matchedSkills.length > 0);
 
   // 5. Salary compatibility:
   // Rule: "Unknown salary is not automatically a rejection." "Do not treat missing salary as zero."
@@ -614,12 +765,20 @@ export function evaluateJobAgainstProfile(
     }
   }
 
+  // 6. Skill alignment hard filter: if the candidate has skills on file and the job
+  // specifies >= 2 concrete skills with 0 overlap, do not pass as an eligible match.
+  const skillsEligible =
+    candidateSkills.length === 0 ||
+    requiredSkillsInJob.length < 2 ||
+    matchedSkills.length > 0;
+
   const allHardFiltersPassed =
     workModeEligible &&
     experienceEligible &&
     locationEligible &&
     roleEligible &&
-    salaryEligible;
+    salaryEligible &&
+    skillsEligible;
 
   // -------------------------------------------------------------------------
   // Stage 2: Weighted Relevance Scoring (Total = 100)
@@ -628,28 +787,33 @@ export function evaluateJobAgainstProfile(
   // -------------------------------------------------------------------------
 
   // 1. Technical skills (0–30)
-  let technicalSkillsScore = 20;
+  let technicalSkillsScore = 0;
   if (requiredSkillsInJob.length > 0) {
     const ratio = matchedSkills.length / requiredSkillsInJob.length;
     technicalSkillsScore = Math.round(ratio * 30);
   } else if (matchedSkills.length > 0) {
-    technicalSkillsScore = 25;
+    technicalSkillsScore = Math.min(25, 12 + matchedSkills.length * 4);
+  } else if (candidateSkills.length === 0) {
+    technicalSkillsScore = 15;
+  } else {
+    technicalSkillsScore = 0;
   }
 
   // 2. Role relevance (0–25)
-  let roleRelevanceScore = 10;
-  const targetRoles = Array.isArray(prefs?.target_roles) ? prefs.target_roles : [];
-  const exactTargetMatch = targetRoles.some((tr) => {
+  let roleRelevanceScore = 5;
+  const exactTargetMatch = roleSources.some((tr) => {
     const keyword = String(tr || '')
       .toLowerCase()
-      .replace(/\b(developer|engineer)\b/g, '')
+      .replace(/\b(developer|engineer|intern)\b/g, '')
       .trim();
     return keyword.length > 0 && titleLower.includes(keyword);
   });
-  if (exactTargetMatch) {
+  if (exactTargetMatch || (targetRoleTokenMatch && (matchedSkills.length > 0 || requiredSkillsInJob.length === 0))) {
     roleRelevanceScore = 25;
-  } else if (roleEligible) {
+  } else if (roleEligible && (matchedSkills.length > 0 || roleSources.length === 0)) {
     roleRelevanceScore = 20;
+  } else if (roleEligible) {
+    roleRelevanceScore = 8;
   } else {
     roleRelevanceScore = 5;
   }
@@ -666,10 +830,37 @@ export function evaluateJobAgainstProfile(
     }
   }
 
-  // 4. Responsibilities match (0–15)
-  const respKeywords = ['api', 'database', 'typescript', 'backend', 'microservices', 'scalable', 'rest', 'postgresql', 'react', 'fastapi'];
-  const matchedRespCount = respKeywords.filter((kw) => fullTextLower.includes(kw)).length;
-  const responsibilitiesScore = Math.min(15, 6 + matchedRespCount * 2);
+  // 4. Responsibilities & domain match (0–15) from actual candidate resume/skills overlap
+  const candidateCorpus = `${profile.headline || ''} ${profile.summary || ''} ${profile.resume_text || ''}`.toLowerCase();
+  const domainTerms = [
+    'api',
+    'database',
+    'backend',
+    'frontend',
+    'fullstack',
+    'full stack',
+    'microservices',
+    'scalable',
+    'rest',
+    'graphql',
+    'cloud',
+    'testing',
+    'deployment',
+    'pipeline',
+    'analytics',
+    'machine learning',
+    'automation',
+    'web',
+    'mobile',
+    'architecture',
+  ];
+  const candidateDomainOverlap = domainTerms.filter(
+    (kw) => fullTextLower.includes(kw) && candidateCorpus.includes(kw)
+  ).length;
+  const responsibilitiesScore =
+    candidateSkills.length === 0 && !candidateCorpus.trim()
+      ? 6
+      : Math.min(15, (matchedSkills.length + candidateDomainOverlap) * 3);
 
   // 5. Location / work-mode compatibility (0–10)
   let locationScore = 5;

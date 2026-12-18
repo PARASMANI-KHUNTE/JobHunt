@@ -55,6 +55,7 @@ export interface ApplyResumePayload {
   resume_text: string;
   work_experience?: ParsedWorkExperience[];
   education?: ParsedEducation[];
+  replace_skills?: boolean;
   skills?: Array<{
     skill_name: string;
     proficiency?: string;

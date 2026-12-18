@@ -258,6 +258,7 @@ v1Router.post('/profile/resume/apply', (req: Request, res: Response) => {
       resume_text,
       work_experience,
       education,
+      replace_skills,
       skills,
     } = req.body || {};
 
@@ -279,6 +280,7 @@ v1Router.post('/profile/resume/apply', (req: Request, res: Response) => {
       resume_text: String(resume_text).slice(0, MAX_RESUME_TEXT_CHARS),
       work_experience: Array.isArray(work_experience) ? work_experience : undefined,
       education: Array.isArray(education) ? education : undefined,
+      replace_skills: Boolean(replace_skills),
       skills: Array.isArray(skills)
         ? skills.map((s: any) => ({
             skill_name: String(s?.skill_name || '').trim(),
