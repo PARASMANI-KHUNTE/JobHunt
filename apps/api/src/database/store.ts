@@ -55,6 +55,13 @@ import {
   type JobBoardName,
 } from '../services/jobBoardScraper.ts';
 import {
+  evaluatePortalNotificationEligibility,
+  fetchLiveIndiaPortalUpdates,
+  getPortalDirectory,
+  type PortalDirectoryEntry,
+  type PortalNotificationItem,
+} from '../services/indiaPortalAdapter.ts';
+import {
   buildMailClientLinks,
   dispatchApprovedEmail,
   dispatchTelegramNotification,
@@ -95,6 +102,7 @@ export class JobHuntStore {
   public applicationEvents: Map<string, ApplicationEventRecord> = new Map();
   public agentRuns: Map<string, AgentRunRecord> = new Map();
   public notifications: Map<string, NotificationRecord> = new Map();
+  public portalUpdates: Map<string, PortalNotificationItem> = new Map();
   private sentIdempotencyKeys: Map<string, string> = new Map();
 
   public defaultUserId = '11111111-1111-4111-8111-111111111111';
@@ -200,6 +208,7 @@ export class JobHuntStore {
       updated_at: new Date().toISOString(),
     };
     this.profiles.set(updated.id, updated);
+    this.reevaluatePortalUpdates();
     return updated;
   }
 
@@ -211,6 +220,7 @@ export class JobHuntStore {
       updated_at: new Date().toISOString(),
     };
     this.profiles.set(updated.id, updated);
+    this.reevaluatePortalUpdates();
     return updated;
   }
 
@@ -2252,6 +2262,123 @@ export class JobHuntStore {
       contacts_found: Number(contactRes.new_contacts_found || companyContacts.length),
       outreach_draft: outreachDraft,
       follow_up_at: followUpAt,
+    };
+  }
+
+  // ==========================================================================
+  // Indian Govt & Private Portal Directory, Updates & Eligibility Engine
+  // ==========================================================================
+
+  public getPortalDirectory(): PortalDirectoryEntry[] {
+    const profile = this.getProfile(this.defaultUserId);
+    return getPortalDirectory(profile);
+  }
+
+  public getPortalUpdates(filters: {
+    category?: string;
+    portal_id?: string;
+    eligibility?: string;
+  } = {}): PortalNotificationItem[] {
+    let items = Array.from(this.portalUpdates.values());
+    if (filters.category && filters.category !== 'ALL') {
+      const cat = filters.category.toUpperCase();
+      items = items.filter((i) => i.category === cat);
+    }
+    if (filters.portal_id && filters.portal_id !== 'ALL') {
+      items = items.filter((i) => i.portal_id === filters.portal_id);
+    }
+    if (filters.eligibility && filters.eligibility !== 'ALL') {
+      const elig = filters.eligibility.toUpperCase();
+      items = items.filter((i) => i.eligibility.status === elig);
+    }
+    return items.sort(
+      (a, b) =>
+        b.eligibility.score - a.eligibility.score ||
+        new Date(b.published_at || b.fetched_at).getTime() -
+          new Date(a.published_at || a.fetched_at).getTime()
+    );
+  }
+
+  public reevaluatePortalUpdates(): void {
+    const profile = this.getProfile(this.defaultUserId);
+    const skills = this.getSkills(profile.id);
+    for (const [id, item] of this.portalUpdates.entries()) {
+      const eligibility = evaluatePortalNotificationEligibility(item, profile, skills);
+      this.portalUpdates.set(id, {
+        ...item,
+        eligibility,
+      });
+    }
+  }
+
+  public checkCustomPortalEligibility(title: string, description: string) {
+    const profile = this.getProfile(this.defaultUserId);
+    const skills = this.getSkills(profile.id);
+    return evaluatePortalNotificationEligibility({ title, description }, profile, skills);
+  }
+
+  public async refreshPortalUpdates(maxPerPortal = 8): Promise<{
+    portals_checked: number;
+    total_fetched: number;
+    new_updates: number;
+    eligible_count: number;
+    check_required_count: number;
+    not_eligible_count: number;
+    updates: PortalNotificationItem[];
+    errors: string[];
+  }> {
+    const profile = this.getProfile(this.defaultUserId);
+    const skills = this.getSkills(profile.id);
+
+    const res = await fetchLiveIndiaPortalUpdates({
+      profile,
+      skills,
+      maxPerPortal,
+    });
+
+    let newUpdates = 0;
+    for (const item of res.updates) {
+      const existed = this.portalUpdates.has(item.id);
+      this.portalUpdates.set(item.id, item);
+      if (!existed) {
+        newUpdates++;
+        if (item.eligibility.status === 'ELIGIBLE') {
+          const notifTitle = `Eligible Portal Update (${item.portal_name}): ${item.title}`;
+          const notifBody = `${item.eligibility.summary}${item.last_date ? ` Last date: ${item.last_date}.` : ''}${item.official_domain ? ` Official site: ${item.official_domain}.` : ''}`;
+          const { created } = this.createIdempotentNotification({
+            user_id: profile.user_id,
+            type: 'QUALIFIED_JOB',
+            title: notifTitle,
+            message: `${notifBody} Link: ${item.url}`,
+            reference_type: 'SOURCE',
+            reference_id: item.id,
+            delivery_channel: profile.preferences?.telegram_alerts_enabled
+              ? 'TELEGRAM'
+              : 'IN_APP',
+          });
+          if (created && process.env.NODE_ENV !== 'test') {
+            void dispatchTelegramNotification(notifTitle, notifBody, {
+              chatId: profile.preferences?.telegram_chat_id,
+              linkUrl: item.url,
+              linkLabel: item.is_official_portal
+                ? 'Open Official Notification'
+                : 'Open Alert (Verify Official PDF)',
+            }).catch(() => {});
+          }
+        }
+      }
+    }
+
+    const all = this.getPortalUpdates();
+    return {
+      portals_checked: res.portals_checked,
+      total_fetched: res.updates.length,
+      new_updates: newUpdates,
+      eligible_count: all.filter((u) => u.eligibility.status === 'ELIGIBLE').length,
+      check_required_count: all.filter((u) => u.eligibility.status === 'CHECK_ELIGIBILITY').length,
+      not_eligible_count: all.filter((u) => u.eligibility.status === 'NOT_ELIGIBLE').length,
+      updates: all,
+      errors: res.errors,
     };
   }
 }

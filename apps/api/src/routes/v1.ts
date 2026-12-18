@@ -1248,3 +1248,45 @@ v1Router.post('/monitoring/sources/:id/check', async (req: Request, res: Respons
   }
 });
 
+// ============================================================================
+// 6.7 Indian Govt & Private Portals (Latest Updates & Eligibility Engine)
+// ============================================================================
+
+v1Router.get('/portals/directory', (_req: Request, res: Response) => {
+  const entries = dbStore.getPortalDirectory();
+  res.json({ data: entries, meta: { total: entries.length } });
+});
+
+v1Router.get('/portals/updates', (req: Request, res: Response) => {
+  const updates = dbStore.getPortalUpdates({
+    category: typeof req.query.category === 'string' ? req.query.category : undefined,
+    portal_id: typeof req.query.portal_id === 'string' ? req.query.portal_id : undefined,
+    eligibility: typeof req.query.eligibility === 'string' ? req.query.eligibility : undefined,
+  });
+  res.json({ data: updates, meta: { total: updates.length } });
+});
+
+v1Router.post('/portals/updates/refresh', async (req: Request, res: Response) => {
+  try {
+    const maxPerPortal = Number.isFinite(Number(req.body?.max_per_portal))
+      ? Number(req.body.max_per_portal)
+      : 8;
+    const result = await dbStore.refreshPortalUpdates(maxPerPortal);
+    res.json({ data: result });
+  } catch (err: any) {
+    sendError(res, 500, 'PORTAL_REFRESH_ERROR', err.message);
+  }
+});
+
+v1Router.post('/portals/eligibility-check', (req: Request, res: Response) => {
+  const { title, description } = req.body || {};
+  if (!title || !String(title).trim()) {
+    return sendError(res, 400, 'VALIDATION_ERROR', 'title is required');
+  }
+  const result = dbStore.checkCustomPortalEligibility(
+    String(title),
+    typeof description === 'string' ? description : ''
+  );
+  res.json({ data: result });
+});
+

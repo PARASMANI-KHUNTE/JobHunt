@@ -27,6 +27,14 @@ import {
   normalizeEmploymentType,
 } from './services/atsLiveAdapter.ts';
 import { parseFundingRssXml } from './services/fundingFeedAdapter.ts';
+import {
+  evaluatePortalNotificationEligibility,
+  getPortalDirectory,
+  parseGovtRssXml,
+  parseOfficialGovtNoticesHtml,
+  parseSarkariResultHtml,
+} from './services/indiaPortalAdapter.ts';
+import { parseCutshortJobsFromHtml } from './services/jobBoardScraper.ts';
 
 function seedProfileForEval(store: JobHuntStore) {
   const profile = store.updateProfile(store.defaultUserId, {
@@ -970,5 +978,171 @@ test('Phase 14: verifyLiveJobUrl detects closed/404 postings and skips dead Tele
     assert.equal(store.jobs.get(job.id)?.status, 'CLOSED');
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test('Phase 15: Indian Govt & Private portal directory, RSS/HTML extractors, Cutshort parser, and eligibility engine', async () => {
+  const store = new JobHuntStore();
+  const profile = seedProfileForEval(store);
+  store.updateProfile(store.defaultUserId, {
+    education: [
+      {
+        institution: 'NIT Raipur',
+        degree: 'B.Tech',
+        field_of_study: 'Computer Science',
+        year: '2024',
+      },
+    ],
+  });
+  const updatedProfile = store.getProfile();
+  const skills = store.getSkills(updatedProfile.id);
+
+  // 1. Directory covers all 27 portals with tailored search URLs
+  const dir = getPortalDirectory(updatedProfile);
+  assert.equal(dir.length, 27);
+  assert.ok(dir.some((p) => p.id === 'freejobalert' && p.fetch_mode === 'LIVE_FEED'));
+  assert.ok(dir.some((p) => p.id === 'cgvyapam' && p.group === 'GOVT_OFFICIAL'));
+  assert.ok(dir.some((p) => p.id === 'cutshort' && p.fetch_mode === 'LIVE_FEED'));
+  assert.ok(dir.some((p) => p.id === 'wellfound' && p.group === 'PRIVATE_TECH'));
+
+  // 2. Govt RSS parser + metadata + eligibility check
+  const rss = `<?xml version="1.0" encoding="UTF-8" ?>
+    <rss version="2.0"><channel>
+      <item>
+        <title>NIC Scientist-B &amp; Technical Assistant Recruitment 2026 — 70 Posts</title>
+        <description>B.Tech / B.E. in Computer Science required. Age limit: 18 to 30 years. Apply at nielit.gov.in. Last date: 25/01/2027.</description>
+        <link>https://www.freejobalert.com/articles/nic-scientist-b-2026</link>
+        <pubDate>Fri, 18 Dec 2026 02:00:00 GMT</pubDate>
+      </item>
+      <item>
+        <title>University Professor Recruitment 2026</title>
+        <description>PhD and UGC-NET with 10+ years of experience required. Apply at doonuniversity.ac.in.</description>
+        <link>https://www.freejobalert.com/articles/prof-2026</link>
+      </item>
+    </channel></rss>`;
+
+  const parsedRss = parseGovtRssXml(
+    rss,
+    'freejobalert',
+    'FreeJobAlert',
+    'GOVT_AGGREGATOR',
+    'https://www.freejobalert.com/',
+    10,
+    updatedProfile,
+    skills
+  );
+  assert.equal(parsedRss.length, 2);
+  assert.equal(parsedRss[0].eligibility.status, 'ELIGIBLE');
+  assert.equal(parsedRss[0].vacancies, 70);
+  assert.equal(parsedRss[0].last_date, '25/01/2027');
+  assert.equal(parsedRss[0].age_limit, '18 to 30 years');
+  assert.equal(parsedRss[0].official_domain, 'nielit.gov.in');
+
+  assert.equal(parsedRss[1].eligibility.status, 'NOT_ELIGIBLE');
+  assert.ok(parsedRss[1].eligibility.unmet_criteria.some((u) => u.includes('PhD')));
+
+  // 3. Sarkari Result & Official notice parsers
+  const sarkari = parseSarkariResultHtml(
+    '<a href="https://www.sarkariresult.com/2026/ssc-je/">SSC Junior Engineer Online Form 2026 | Last Date : 15/01/2027</a>',
+    5,
+    updatedProfile,
+    skills
+  );
+  assert.equal(sarkari.length, 1);
+  assert.equal(sarkari[0].last_date, '15/01/2027');
+
+  const upsc = parseOfficialGovtNoticesHtml(
+    '<a href="/sites/default/files/notice.pdf">Combined Engineering Services Examination Recruitment 2026</a>',
+    'upsc',
+    'UPSC',
+    'https://upsc.gov.in/',
+    'upsc.gov.in',
+    5,
+    updatedProfile,
+    skills
+  );
+  assert.equal(upsc.length, 1);
+  assert.equal(upsc[0].url, 'https://upsc.gov.in/sites/default/files/notice.pdf');
+  assert.equal(upsc[0].is_official_portal, true);
+
+  // 4. Missing education falls back to CHECK_ELIGIBILITY rather than false rejection
+  const unknownEduElig = evaluatePortalNotificationEligibility(
+    { title: 'IBPS IT Officer Recruitment 2026', description: 'B.Tech / MCA graduate required.' },
+    null,
+    []
+  );
+  assert.equal(unknownEduElig.status, 'CHECK_ELIGIBILITY');
+
+  // 5. Cutshort __NEXT_DATA__ parser
+  const cutshortHtml = `<html><body><script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+    props: {
+      pageProps: {
+        dehydratedState: {
+          queries: [
+            {
+              state: {
+                data: {
+                  data: {
+                    pageData: {
+                      jobs: [
+                        {
+                          _id: 'cs-1',
+                          publicUrl: 'https://cutshort.io/job/backend-dev-cs-1',
+                          headline: 'Backend Developer (Node.js)',
+                          allSkills: ['Node.js', 'TypeScript', 'PostgreSQL'],
+                          salaryRange: { currency: 'INR', min: 1200000, max: 2000000 },
+                          expRange: { min: 1, max: 3 },
+                          locations: ['Bengaluru'],
+                          remoteType: 'remote',
+                          companyDetails: {
+                            name: 'FinStack India',
+                            links: { website: 'https://finstack.in' },
+                            sanitizedDescription: '<p>Fintech backend team</p>',
+                          },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+          ],
+        },
+      },
+    },
+  })}</script></body></html>`;
+
+  const csJobs = parseCutshortJobsFromHtml(cutshortHtml, 'https://cutshort.io/jobs/backend-developer-jobs', 5);
+  assert.equal(csJobs.length, 1);
+  assert.equal(csJobs[0].company_name, 'FinStack India');
+  assert.equal(csJobs[0].job.salary_currency, 'INR');
+  assert.equal(csJobs[0].job.salary_min, 1200000);
+  assert.equal(csJobs[0].job.work_mode, 'REMOTE');
+  assert.equal(csJobs[0].job.apply_url, 'https://cutshort.io/job/backend-dev-cs-1');
+
+  // 6. API endpoints (/portals/directory & /portals/eligibility-check)
+  const app = createApiApp();
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    const dirRes = await fetch(`http://127.0.0.1:${port}/api/v1/portals/directory`);
+    assert.equal(dirRes.status, 200);
+    const dirJson = (await dirRes.json()) as any;
+    assert.equal(dirJson.data.length, 27);
+
+    const eligRes = await fetch(`http://127.0.0.1:${port}/api/v1/portals/eligibility-check`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'ISRO Scientist Engineer CS 2026',
+        description: 'B.Tech in Computer Science required. Last date: 10/01/2027.',
+      }),
+    });
+    assert.equal(eligRes.status, 200);
+    const eligJson = (await eligRes.json()) as any;
+    assert.equal(eligJson.data.last_date, '10/01/2027');
+  } finally {
+    server.close();
   }
 });

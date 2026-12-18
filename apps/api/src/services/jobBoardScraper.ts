@@ -14,7 +14,7 @@ import {
   type LiveFetchedJob,
 } from './atsLiveAdapter.ts';
 
-export type JobBoardName = 'remotive' | 'arbeitnow' | 'remoteok';
+export type JobBoardName = 'remotive' | 'arbeitnow' | 'remoteok' | 'cutshort';
 
 export interface DiscoveredBoardJob {
   company_name: string;
@@ -35,6 +35,121 @@ function stripHtml(raw: string): string {
     .trim();
 }
 
+function buildCutshortCategoryUrl(query: string): string {
+  const lower = query.toLowerCase();
+  if (lower.includes('backend')) return 'https://cutshort.io/jobs/backend-developer-jobs';
+  if (lower.includes('full stack') || lower.includes('fullstack')) {
+    return 'https://cutshort.io/jobs/full-stack-developer-jobs';
+  }
+  if (lower.includes('frontend') || lower.includes('react')) {
+    return 'https://cutshort.io/jobs/frontend-developer-jobs';
+  }
+  if (lower.includes('data') || lower.includes('ml') || lower.includes('ai')) {
+    return 'https://cutshort.io/jobs/data-science-jobs';
+  }
+  if (lower.includes('devops') || lower.includes('sre') || lower.includes('cloud')) {
+    return 'https://cutshort.io/jobs/devops-jobs';
+  }
+  const slug = lower.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  if (!slug || slug === 'software-engineer') {
+    return 'https://cutshort.io/jobs/software-engineering-jobs';
+  }
+  return `https://cutshort.io/jobs/${slug}-jobs`;
+}
+
+export function parseCutshortJobsFromHtml(
+  html: string,
+  sourceUrl: string,
+  maxJobs = 8
+): DiscoveredBoardJob[] {
+  const nextDataMatch = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/i);
+  if (!nextDataMatch?.[1]) return [];
+
+  let parsed: any;
+  try {
+    parsed = JSON.parse(nextDataMatch[1]);
+  } catch {
+    return [];
+  }
+
+  const queries: any[] = parsed?.props?.pageProps?.dehydratedState?.queries || [];
+  let rawJobs: any[] = [];
+  for (const q of queries) {
+    const candidate = q?.state?.data?.data?.pageData?.jobs;
+    if (Array.isArray(candidate) && candidate.length > 0) {
+      rawJobs = candidate;
+      break;
+    }
+  }
+
+  const discovered: DiscoveredBoardJob[] = [];
+  for (const j of rawJobs.slice(0, maxJobs)) {
+    const title = String(j.headline || j.title || '').trim();
+    if (!title) continue;
+
+    const companyName = String(j.companyDetails?.name || 'Tech Company').trim();
+    const companyWebsite = resolveSafeJobUrl(j.companyDetails?.links?.website);
+    const skillsList = Array.isArray(j.allSkills) ? j.allSkills.join(', ') : '';
+    const companySummary = stripHtml(String(j.companyDetails?.sanitizedDescription || j.companyDetails?.description || ''));
+    const rawDesc = [
+      j.sanitizedComment ? stripHtml(String(j.sanitizedComment)) : '',
+      skillsList ? `Skills: ${skillsList}.` : '',
+      j.jobFactSummary ? String(j.jobFactSummary) : '',
+      companySummary.slice(0, 800),
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const { sanitized } = sanitizeUntrustedText(rawDesc || title);
+
+    const loc =
+      String(j.locationsText || '').trim() ||
+      (Array.isArray(j.locations) && j.locations.length > 0 ? j.locations.join(', ') : 'India');
+    const remoteType = String(j.remoteType || '').toLowerCase();
+    const workMode = remoteType.includes('remote')
+      ? 'REMOTE'
+      : remoteType.includes('hybrid')
+      ? 'HYBRID'
+      : inferWorkMode(loc, sanitized);
+
+    const salMin = Number.isFinite(Number(j.salaryRange?.min)) ? Number(j.salaryRange.min) : null;
+    const salMax = Number.isFinite(Number(j.salaryRange?.max)) ? Number(j.salaryRange.max) : null;
+    const salCurr = j.salaryRange?.currency ? String(j.salaryRange.currency).toUpperCase() : null;
+
+    const expMin = Number.isFinite(Number(j.expRange?.min)) ? Number(j.expRange.min) : null;
+    const expMax = Number.isFinite(Number(j.expRange?.max)) ? Number(j.expRange.max) : null;
+    const inferredExp = expMin === null ? inferExperienceRange(sanitized, title) : null;
+
+    discovered.push({
+      company_name: companyName,
+      company_website: companyWebsite,
+      board: 'cutshort',
+      job: {
+        external_id: `cutshort-${j._id || title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+        title,
+        description: sanitized.slice(0, 16000) || title,
+        location: loc,
+        country_code: inferCountryCode(loc) || 'IN',
+        work_mode: workMode,
+        employment_type: 'FULL_TIME',
+        salary_min: salMin,
+        salary_max: salMax,
+        salary_currency: salCurr,
+        experience_min: expMin ?? inferredExp?.min ?? null,
+        experience_max: expMax ?? inferredExp?.max ?? null,
+        posted_at: null,
+        apply_url: resolveSafeJobUrl(j.publicUrl || j.authApplyUrl, 'https://cutshort.io'),
+        source_url: sourceUrl,
+        raw_data: {
+          live_source: 'CUTSHORT_PUBLIC_PAGE',
+          skills: j.allSkills || [],
+        },
+      },
+    });
+  }
+
+  return discovered;
+}
+
 export async function scrapePublicJobBoards(options: {
   query?: string;
   maxPerBoard?: number;
@@ -46,7 +161,9 @@ export async function scrapePublicJobBoards(options: {
 }> {
   const query = (options.query || 'software engineer').trim();
   const maxPerBoard = Math.min(25, Math.max(1, options.maxPerBoard || 8));
-  const boards = options.boards?.length ? options.boards : (['remotive', 'arbeitnow'] as JobBoardName[]);
+  const boards = options.boards?.length
+    ? options.boards
+    : (['remotive', 'arbeitnow', 'cutshort'] as JobBoardName[]);
 
   const discovered: DiscoveredBoardJob[] = [];
   const errors: string[] = [];
@@ -184,6 +301,29 @@ export async function scrapePublicJobBoards(options: {
             },
           });
         }
+      } else if (board === 'cutshort') {
+        const primaryUrl = buildCutshortCategoryUrl(query);
+        const res = await safeFetch(primaryUrl, {
+          headers: { 'User-Agent': 'Mozilla/5.0 (compatible; JobHuntOS/1.0)' },
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          errors.push(`cutshort: HTTP ${res.status}`);
+          continue;
+        }
+        const html = await res.text();
+        let jobs = parseCutshortJobsFromHtml(html, primaryUrl, maxPerBoard);
+        if (jobs.length === 0 && primaryUrl !== 'https://cutshort.io/jobs/backend-developer-jobs') {
+          const fallbackUrl = 'https://cutshort.io/jobs/backend-developer-jobs';
+          const fbRes = await safeFetch(fallbackUrl, {
+            headers: { 'User-Agent': 'Mozilla/5.0 (compatible; JobHuntOS/1.0)' },
+            signal: controller.signal,
+          });
+          if (fbRes.ok) {
+            jobs = parseCutshortJobsFromHtml(await fbRes.text(), fallbackUrl, maxPerBoard);
+          }
+        }
+        discovered.push(...jobs);
       }
     } catch (err: any) {
       errors.push(`${board}: ${err?.message || 'Fetch error'}`);

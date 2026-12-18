@@ -5,6 +5,8 @@ export interface AutoSchedulerSummary {
   pipeline_new_jobs: number;
   boards_scraped: number;
   boards_qualified: number;
+  portal_updates_fetched: number;
+  portal_eligible: number;
   follow_ups_due: number;
 }
 
@@ -124,9 +126,10 @@ export function startAutoScheduler(
         trigger: 'auto-scheduler',
       });
       const boardRes = await store.discoverAndFilterJobs({
-        boards: ['remotive', 'arbeitnow', 'remoteok'],
+        boards: ['remotive', 'arbeitnow', 'remoteok', 'cutshort'],
         maxPerBoard: 8,
       });
+      const portalRes = await store.refreshPortalUpdates(8);
       const followUpRes = store.sweepDueFollowUpReminders();
 
       const pipelineOut = pipelineRun.output || {};
@@ -137,6 +140,8 @@ export function startAutoScheduler(
         pipeline_new_jobs: Number(pipelineOut.job_hunter?.new_jobs_count ?? 0),
         boards_scraped: boardRes.scraped_count,
         boards_qualified: boardRes.qualified_count,
+        portal_updates_fetched: portalRes.total_fetched,
+        portal_eligible: portalRes.eligible_count,
         follow_ups_due: followUpRes.due_count,
       };
 
