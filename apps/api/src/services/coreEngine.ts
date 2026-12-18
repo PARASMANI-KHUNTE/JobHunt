@@ -257,6 +257,63 @@ export function resolveSafeJobUrl(
   }
 }
 
+const CLOSED_JOB_PAGE_PATTERNS = [
+  /sorry,\s*we\s+couldn'?t\s+find\s+anything\s+here/i,
+  /sorry,\s*but\s+we\s+can'?t\s+find\s+that\s+page/i,
+  /job\s+posting\s+(?:you'?re\s+looking\s+for\s+)?might\s+have\s+closed/i,
+  /this\s+(?:job|position|role)\s+is\s+no\s+longer\s+(?:available|open|accepting)/i,
+  /the\s+job\s+you\s+are\s+looking\s+for\s+is\s+no\s+longer\s+open/i,
+];
+
+/**
+ * Checks whether a job apply/career URL is still live rather than a 404 or
+ * "posting closed / removed" page. Bot-blocked statuses (403/429) and network
+ * timeouts are treated as alive so valid listings behind WAFs are not suppressed.
+ */
+export async function verifyLiveJobUrl(
+  rawUrl: string
+): Promise<{ alive: boolean; status?: number; reason?: string }> {
+  const check = isSafeExternalUrl(rawUrl);
+  if (!check.safe) {
+    return { alive: false, reason: check.reason || 'Unsafe URL' };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    const res = await safeFetch(rawUrl, {
+      method: 'GET',
+      headers: {
+        'User-Agent': 'JobHuntOS/1.0',
+        Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
+      },
+      signal: controller.signal,
+    });
+
+    if (res.status === 404 || res.status === 410) {
+      return { alive: false, status: res.status, reason: `HTTP ${res.status}` };
+    }
+
+    if (res.ok) {
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (contentType.includes('text/html') || contentType.includes('text/plain') || !contentType) {
+        const snippet = (await res.text()).slice(0, 12_000);
+        for (const pattern of CLOSED_JOB_PAGE_PATTERNS) {
+          if (pattern.test(snippet)) {
+            return { alive: false, status: res.status, reason: 'Job posting closed or removed' };
+          }
+        }
+      }
+    }
+
+    return { alive: true, status: res.status };
+  } catch {
+    return { alive: true };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function safeFetch(
   rawUrl: string,
   init: RequestInit = {},

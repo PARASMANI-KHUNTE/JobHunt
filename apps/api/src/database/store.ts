@@ -44,6 +44,7 @@ import {
   isSafeExternalUrl,
   resolveSafeJobUrl,
   safeFetch,
+  verifyLiveJobUrl,
 } from '../services/coreEngine.ts';
 import { fetchLiveJobsFromAts, probeLiveCompanyAts } from '../services/atsLiveAdapter.ts';
 import { fetchLiveFundingFeeds } from '../services/fundingFeedAdapter.ts';
@@ -918,16 +919,49 @@ export class JobHuntStore {
         delivery_channel: profile.preferences.telegram_alerts_enabled ? 'TELEGRAM' : 'IN_APP',
       });
       if (created && process.env.NODE_ENV !== 'test') {
-        dispatchTelegramNotification(notifTitle, telegramBody, {
-          chatId: profile.preferences?.telegram_chat_id,
+        void this.dispatchVerifiedQualifiedTelegramAlert(
+          job.id,
+          notifTitle,
+          telegramBody,
           linkUrl,
           linkLabel,
-        }).catch(() => {});
+          profile.preferences?.telegram_chat_id
+        ).catch(() => {});
       }
     }
 
     this.recomputeCompanyPriority(job.company_id);
     return record;
+  }
+
+  public async dispatchVerifiedQualifiedTelegramAlert(
+    jobId: string,
+    title: string,
+    message: string,
+    linkUrl: string | null,
+    linkLabel: string,
+    chatId?: string | null
+  ): Promise<{ sentLive: boolean; skippedClosed?: boolean }> {
+    if (linkUrl) {
+      const check = await verifyLiveJobUrl(linkUrl);
+      if (!check.alive) {
+        const existingJob = this.jobs.get(jobId);
+        if (existingJob && existingJob.status === 'ACTIVE') {
+          this.jobs.set(jobId, {
+            ...existingJob,
+            status: 'CLOSED',
+            updated_at: new Date().toISOString(),
+          });
+        }
+        return { sentLive: false, skippedClosed: true };
+      }
+    }
+    const res = await dispatchTelegramNotification(title, message, {
+      chatId,
+      linkUrl,
+      linkLabel,
+    });
+    return { sentLive: res.sentLive };
   }
 
   public getLatestEvaluationForJob(

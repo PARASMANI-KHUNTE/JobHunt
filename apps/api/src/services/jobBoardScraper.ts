@@ -137,7 +137,7 @@ export async function scrapePublicJobBoards(options: {
           });
         }
       } else if (board === 'remoteok') {
-        const url = `https://remoteok.com/api?tag=${encodeURIComponent(query.split(/\s+/)[0] || 'dev')}`;
+        const url = 'https://remoteok.com/api';
         const res = await safeFetch(url, {
           headers: { 'User-Agent': 'JobHuntOS/1.0' },
           signal: controller.signal,
@@ -147,9 +147,15 @@ export async function scrapePublicJobBoards(options: {
           continue;
         }
         const data = (await res.json()) as any;
-        const rawJobs: any[] = Array.isArray(data)
-          ? data.filter((item) => item && item.id && item.position).slice(0, maxPerBoard)
+        const queryTokens = query.toLowerCase().split(/\s+/).filter(Boolean);
+        const allItems: any[] = Array.isArray(data)
+          ? data.filter((item) => item && item.id && item.position)
           : [];
+        const matched = allItems.filter((item) => {
+          const hay = `${item.position || ''} ${item.description || ''} ${(item.tags || []).join(' ')}`.toLowerCase();
+          return queryTokens.length === 0 || queryTokens.some((t) => hay.includes(t));
+        });
+        const rawJobs: any[] = matched.slice(0, maxPerBoard);
         for (const j of rawJobs) {
           const { sanitized } = sanitizeUntrustedText(stripHtml(String(j.description || j.position || '')));
           const loc = String(j.location || 'Remote');

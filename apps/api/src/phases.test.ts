@@ -11,6 +11,7 @@ import {
   evaluateJobAgainstProfile,
   getCompanyCareerPage,
   resolveSafeJobUrl,
+  verifyLiveJobUrl,
 } from './services/coreEngine.ts';
 import { createApiApp } from './app.ts';
 import { signJwtHs256 } from './services/jwt.ts';
@@ -898,6 +899,76 @@ test('Phase 13: AutoScheduler runs discovery pipeline, board scraping, and follo
     assert.equal(links[0].apply_url, 'https://remotive.com/remote-jobs/autoco_backend_777');
   } finally {
     scheduler.stop();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Phase 14: verifyLiveJobUrl detects closed/404 postings and skips dead Telegram alerts', async () => {
+  const store = new JobHuntStore();
+  const { company } = store.upsertCompanyWithDeduplication({
+    name: 'ClosedCo',
+    website: 'https://closedco.example.com',
+  });
+  const source = store.addJobSource({
+    companyId: company.id,
+    sourceType: 'GREENHOUSE',
+    sourceUrl: 'https://boards-api.greenhouse.io/v1/boards/closedco/jobs',
+  });
+  const { job } = store.upsertJobFromSource({
+    company_id: company.id,
+    source_id: source.id,
+    external_id: 'gh-closed-1',
+    title: 'Backend Software Engineer',
+    description: 'Node.js TypeScript PostgreSQL',
+    work_mode: 'REMOTE',
+    apply_url: 'https://boards.greenhouse.io/closedco/jobs/999',
+  });
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/jobs/999')) {
+      return new Response(
+        '<html><body><h1>Sorry, we couldn\'t find anything here</h1><p>The job posting you\'re looking for might have closed, or it has been removed. (404 error).</p></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html' } }
+      );
+    }
+    if (url.includes('/waf-blocked')) {
+      return new Response('Forbidden', { status: 403 });
+    }
+    if (url.includes('/gone')) {
+      return new Response('Not Found', { status: 404 });
+    }
+    return new Response('<html><body>Apply for Backend Engineer</body></html>', {
+      status: 200,
+      headers: { 'Content-Type': 'text/html' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const closedRes = await verifyLiveJobUrl('https://boards.greenhouse.io/closedco/jobs/999');
+    assert.equal(closedRes.alive, false);
+
+    const notFoundRes = await verifyLiveJobUrl('https://boards.greenhouse.io/closedco/gone');
+    assert.equal(notFoundRes.alive, false);
+
+    const wafRes = await verifyLiveJobUrl('https://boards.greenhouse.io/closedco/waf-blocked');
+    assert.equal(wafRes.alive, true);
+
+    const okRes = await verifyLiveJobUrl('https://boards.greenhouse.io/closedco/jobs/123');
+    assert.equal(okRes.alive, true);
+
+    const dispatchRes = await store.dispatchVerifiedQualifiedTelegramAlert(
+      job.id,
+      'Match',
+      'Body',
+      job.apply_url,
+      'Apply to Job'
+    );
+    assert.equal(dispatchRes.sentLive, false);
+    assert.equal(dispatchRes.skippedClosed, true);
+    assert.equal(store.jobs.get(job.id)?.status, 'CLOSED');
+  } finally {
     globalThis.fetch = originalFetch;
   }
 });
