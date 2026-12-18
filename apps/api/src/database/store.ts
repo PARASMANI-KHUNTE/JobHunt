@@ -295,6 +295,7 @@ export class JobHuntStore {
     resume_text?: string;
     work_experience?: ResumeWorkExperienceRecord[];
     education?: ResumeEducationRecord[];
+    replace_skills?: boolean;
     skills?: Array<{
       skill_name: string;
       proficiency?: CandidateSkillRecord['proficiency'];
@@ -306,6 +307,42 @@ export class JobHuntStore {
     skills_added: number;
     skills_skipped: number;
   } {
+    const existingProfile = this.getProfile(this.defaultUserId);
+    const nextPreferences = { ...existingProfile.preferences };
+
+    if (
+      payload.headline !== undefined &&
+      String(payload.headline).trim() &&
+      (payload.replace_skills || !nextPreferences.target_roles || nextPreferences.target_roles.length === 0)
+    ) {
+      const headlineStr = String(payload.headline).trim();
+      const splitRoles = headlineStr
+        .split(/[|,;/•]+/)
+        .map((part) => part.trim())
+        .filter(
+          (part) =>
+            part.length >= 2 &&
+            part.length <= 60 &&
+            !/^(?:b\.?tech|b\.?e\.?|m\.?tech|bca|mca|b\.?sc|m\.?sc|computer\s+science|undergraduate|student|fresher)$/i.test(
+              part
+            )
+        )
+        .slice(0, 4);
+      nextPreferences.target_roles = splitRoles.length > 0 ? splitRoles : [headlineStr];
+    }
+
+    if (payload.experience_years !== undefined) {
+      const exp = Math.max(0, Number(payload.experience_years) || 0);
+      const shouldTightenCap =
+        Boolean(payload.replace_skills) ||
+        nextPreferences.maximum_experience >= 50 ||
+        (exp <= 1 && nextPreferences.maximum_experience <= 2);
+      if (shouldTightenCap) {
+        nextPreferences.maximum_experience =
+          exp <= 1 ? 1.5 : Math.round((exp + 0.5) * 10) / 10;
+      }
+    }
+
     const updated = this.updateProfile(this.defaultUserId, {
       ...(payload.full_name !== undefined && String(payload.full_name).trim()
         ? { full_name: String(payload.full_name).trim() }
@@ -318,7 +355,14 @@ export class JobHuntStore {
       ...(payload.resume_text !== undefined ? { resume_text: String(payload.resume_text) } : {}),
       ...(payload.work_experience !== undefined ? { work_experience: payload.work_experience } : {}),
       ...(payload.education !== undefined ? { education: payload.education } : {}),
+      preferences: nextPreferences,
     });
+
+    if (payload.replace_skills) {
+      for (const existingSkill of this.getSkills(updated.id)) {
+        this.removeCandidateSkill(updated.id, existingSkill.id);
+      }
+    }
 
     let skillsAdded = 0;
     let skillsSkipped = 0;
