@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { validateEnv } from '../../../../packages/config/src/env.ts';
+import { getAutoSchedulerStatus } from '../services/autoScheduler.ts';
 
 export const healthRouter = Router();
 
@@ -102,6 +103,7 @@ healthRouter.get('/v1/system/status', (req: Request, res: Response) => {
       queue_and_scheduler: 'implemented (Celery app/tasks + beat schedule + docker services)',
       agents_pipeline: 'implemented (Agents 01–06 flows, evaluator, outreach safety, application lifecycle)',
       security_controls: 'implemented (SSRF guard, prompt-injection sanitization, request IDs)',
+      auto_scheduler: getAutoSchedulerStatus(),
     },
     acceptance_gates: {
       monorepo_setup: true,

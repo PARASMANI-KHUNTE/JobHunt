@@ -2,6 +2,8 @@ import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { createApiApp } from './apps/api/src/app.ts';
+import { dbStore } from './apps/api/src/database/store.ts';
+import { startAutoScheduler } from './apps/api/src/services/autoScheduler.ts';
 import { validateEnv } from './packages/config/src/env.ts';
 
 async function startServer() {
@@ -49,13 +51,26 @@ async function startServer() {
   }
 
   app.listen(port, '0.0.0.0', () => {
+    const scheduler = startAutoScheduler(dbStore);
+    const schedStatus = scheduler.getStatus();
     console.log(`====================================================`);
     console.log(`  JobHunt OS Main Server Started`);
     console.log(`  Status: ACTIVE (Phases 0–10 implementation complete)`);
     console.log(`  URL: http://localhost:${port}`);
     console.log(`  API Health: http://localhost:${port}/api/v1/health`);
     console.log(`  System Status: http://localhost:${port}/api/v1/system/status`);
+    console.log(
+      `  Auto Discovery: ${
+        schedStatus.enabled
+          ? `ENABLED (startup in ${schedStatus.startup_delay_seconds}s, every ${schedStatus.interval_minutes}m)`
+          : 'DISABLED'
+      }`
+    );
     console.log(`====================================================`);
+
+    const shutdown = () => scheduler.stop();
+    process.once('SIGINT', shutdown);
+    process.once('SIGTERM', shutdown);
   });
 }
 

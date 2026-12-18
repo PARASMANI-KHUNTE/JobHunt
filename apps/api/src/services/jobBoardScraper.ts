@@ -1,5 +1,6 @@
 import {
   isSafeExternalUrl,
+  resolveSafeJobUrl,
   safeFetch,
   sanitizeUntrustedText,
 } from './coreEngine.ts';
@@ -87,7 +88,7 @@ export async function scrapePublicJobBoards(options: {
               experience_min: exp.min,
               experience_max: exp.max,
               posted_at: j.publication_date || null,
-              apply_url: j.url || null,
+              apply_url: resolveSafeJobUrl(j.url, 'https://remotive.com'),
               source_url: url,
               raw_data: { live_source: 'REMOTIVE_PUBLIC_API', category: j.category || null },
             },
@@ -129,7 +130,7 @@ export async function scrapePublicJobBoards(options: {
               experience_min: exp.min,
               experience_max: exp.max,
               posted_at: j.created_at ? new Date(Number(j.created_at) * 1000).toISOString() : null,
-              apply_url: j.url || null,
+              apply_url: resolveSafeJobUrl(j.url, 'https://www.arbeitnow.com'),
               source_url: url,
               raw_data: { live_source: 'ARBEITNOW_PUBLIC_API', tags: j.tags || [] },
             },
@@ -171,7 +172,7 @@ export async function scrapePublicJobBoards(options: {
               experience_min: exp.min,
               experience_max: exp.max,
               posted_at: j.date || null,
-              apply_url: j.apply_url || j.url || null,
+              apply_url: resolveSafeJobUrl(j.apply_url || j.url, 'https://remoteok.com'),
               source_url: url,
               raw_data: { live_source: 'REMOTEOK_PUBLIC_API', tags: j.tags || [] },
             },

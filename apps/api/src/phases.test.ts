@@ -10,9 +10,15 @@ import {
   calculateCompanyPriority,
   evaluateJobAgainstProfile,
   getCompanyCareerPage,
+  resolveSafeJobUrl,
 } from './services/coreEngine.ts';
 import { createApiApp } from './app.ts';
 import { signJwtHs256 } from './services/jwt.ts';
+import {
+  buildTelegramHtmlMessage,
+  dispatchTelegramNotification,
+} from './services/mailer.ts';
+import { startAutoScheduler } from './services/autoScheduler.ts';
 import {
   extractHtmlCareerJobLinks,
   extractJsonLdJobPostings,
@@ -785,6 +791,113 @@ test('Phase 11: Web scraping discovery, profile filtering, apply-links, and appl
     assert.equal(botResult.outreach_draft?.status, 'PENDING_APPROVAL');
     assert.ok(botResult.follow_up_at);
   } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Phase 12: Telegram HTML formatter preserves underscores/query params and resolves relative URLs', async () => {
+  const urlWithUnderscores =
+    'https://boards.greenhouse.io/acme_corp/jobs/12345?gh_jid=987_65&utm_source=job_board';
+  const html = buildTelegramHtmlMessage(
+    'Match <Backend & Node.js>',
+    'Strong fit for role_1',
+    { linkUrl: urlWithUnderscores, linkLabel: 'Apply to Job' }
+  );
+
+  assert.ok(html.includes('<b>Match &lt;Backend &amp; Node.js&gt;</b>'));
+  assert.ok(
+    html.includes(
+      '<a href="https://boards.greenhouse.io/acme_corp/jobs/12345?gh_jid=987_65&amp;utm_source=job_board">Apply to Job</a>'
+    )
+  );
+  assert.equal(resolveSafeJobUrl('/remote-jobs/dev_123', 'https://remoteok.com'), 'https://remoteok.com/remote-jobs/dev_123');
+  assert.equal(resolveSafeJobUrl('http://127.0.0.1:8080/jobs/1'), null);
+
+  const prevToken = process.env.TELEGRAM_BOT_TOKEN;
+  const prevChat = process.env.TELEGRAM_CHAT_ID;
+  process.env.TELEGRAM_BOT_TOKEN = 'test-bot-token';
+  process.env.TELEGRAM_CHAT_ID = 'env-chat-id';
+
+  let sentPayload: any = null;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    sentPayload = JSON.parse(String(init?.body || '{}'));
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const res = await dispatchTelegramNotification(
+      'Qualified Match',
+      'Backend Engineer',
+      { chatId: 'pref-chat-id', linkUrl: urlWithUnderscores }
+    );
+    assert.equal(res.sentLive, true);
+    assert.equal(sentPayload.parse_mode, 'HTML');
+    assert.equal(sentPayload.chat_id, 'pref-chat-id');
+    assert.ok(sentPayload.text.includes('gh_jid=987_65'));
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+    else process.env.TELEGRAM_BOT_TOKEN = prevToken;
+    if (prevChat === undefined) delete process.env.TELEGRAM_CHAT_ID;
+    else process.env.TELEGRAM_CHAT_ID = prevChat;
+  }
+});
+
+test('Phase 13: AutoScheduler runs discovery pipeline, board scraping, and follow-up sweep automatically', async () => {
+  const store = new JobHuntStore();
+  seedProfileForEval(store);
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('remotive.com')) {
+      return new Response(
+        JSON.stringify({
+          jobs: [
+            {
+              id: 777,
+              title: 'Backend Software Engineer',
+              company_name: 'AutoCo',
+              description: '<p>Node.js TypeScript PostgreSQL</p>',
+              candidate_required_location: 'Remote',
+              job_type: 'full_time',
+              url: '/remote-jobs/autoco_backend_777',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('arbeitnow.com')) {
+      return new Response(JSON.stringify({ data: [] }), { status: 200 });
+    }
+    if (url.includes('remoteok.com')) {
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    return new Response('<rss></rss>', { status: 200 });
+  }) as typeof fetch;
+
+  const scheduler = startAutoScheduler(store, {
+    enabled: false,
+    intervalMinutes: 15,
+    startupDelaySeconds: 0,
+  });
+
+  try {
+    const summary = await scheduler.runNow();
+    assert.ok(summary);
+    assert.equal(summary?.boards_scraped, 1);
+    assert.equal(summary?.boards_qualified, 1);
+
+    const status = scheduler.getStatus();
+    assert.equal(status.total_runs, 1);
+    assert.equal(status.last_error, null);
+
+    const links = store.getQualifiedApplyLinks('QUALIFIED');
+    assert.equal(links[0].apply_url, 'https://remotive.com/remote-jobs/autoco_backend_777');
+  } finally {
+    scheduler.stop();
     globalThis.fetch = originalFetch;
   }
 });
