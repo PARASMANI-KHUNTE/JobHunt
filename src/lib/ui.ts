@@ -23,42 +23,62 @@ export function relativeTime(iso: string | null | undefined): string {
   return iso.slice(0, 10);
 }
 
-/** Tailwind text classes for an evaluation decision. */
+/** Tailwind text classes for an evaluation decision (warm amber/white theme). */
 export function decisionTone(decision: string | null | undefined): string {
   switch (decision) {
     case 'QUALIFIED':
-      return 'text-emerald-400';
+    case 'ELIGIBLE':
+      return 'text-emerald-700';
     case 'REVIEW':
-      return 'text-amber-400';
+    case 'CHECK_ELIGIBILITY':
+      return 'text-amber-700';
     case 'REJECTED':
-      return 'text-rose-400';
+    case 'NOT_ELIGIBLE':
+      return 'text-rose-700';
     default:
-      return 'text-slate-400';
+      return 'text-stone-500';
   }
 }
 
-/** Tailwind classes for an application lifecycle status pill. */
+/** Tailwind pill classes for an eligibility / evaluation badge. */
+export function decisionBadgeTone(decision: string | null | undefined): string {
+  switch (decision) {
+    case 'QUALIFIED':
+    case 'ELIGIBLE':
+      return 'text-emerald-800 bg-emerald-50 border-emerald-200';
+    case 'REVIEW':
+    case 'CHECK_ELIGIBILITY':
+      return 'text-amber-900 bg-amber-50 border-amber-300';
+    case 'REJECTED':
+    case 'NOT_ELIGIBLE':
+      return 'text-rose-800 bg-rose-50 border-rose-200';
+    default:
+      return 'text-stone-600 bg-stone-100 border-stone-200';
+  }
+}
+
+/** Tailwind classes for an application lifecycle status pill (warm amber/white theme). */
 export function statusTone(status: string | null | undefined): string {
   switch (status) {
     case 'OFFER':
-      return 'text-emerald-400 bg-emerald-500/10 border-emerald-500/30';
+      return 'text-emerald-800 bg-emerald-50 border-emerald-200';
     case 'INTERVIEWING':
     case 'SHORTLISTED':
-      return 'text-cyan-400 bg-cyan-500/10 border-cyan-500/30';
+      return 'text-sky-800 bg-sky-50 border-sky-200';
     case 'APPLIED':
-      return 'text-indigo-400 bg-indigo-500/10 border-indigo-500/30';
+      return 'text-amber-900 bg-amber-100/80 border-amber-300';
     case 'READY_TO_APPLY':
-      return 'text-amber-400 bg-amber-500/10 border-amber-500/30';
+      return 'text-amber-800 bg-amber-50 border-amber-200';
     case 'SAVED':
-      return 'text-slate-300 bg-slate-500/10 border-slate-500/30';
+      return 'text-stone-700 bg-stone-100 border-stone-200';
     case 'REJECTED':
     case 'WITHDRAWN':
-      return 'text-rose-400 bg-rose-500/10 border-rose-500/30';
+      return 'text-rose-800 bg-rose-50 border-rose-200';
     case 'GHOSTED':
     case 'CLOSED':
-      return 'text-slate-500 bg-slate-500/10 border-slate-500/30';
+      return 'text-stone-500 bg-stone-100 border-stone-200';
     default:
-      return 'text-slate-400 bg-slate-500/10 border-slate-500/30';
+      return 'text-stone-600 bg-stone-100 border-stone-200';
   }
 }
 

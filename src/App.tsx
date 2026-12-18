@@ -1,31 +1,30 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   LayoutDashboard,
   Briefcase,
+  Landmark,
   Building2,
   Kanban,
   UserCheck,
   Cpu,
   Play,
   Check,
-  ArrowRight,
-  ExternalLink,
-  RefreshCw,
   AlertTriangle,
   CheckCircle2,
   Info,
   RotateCw,
   Bell,
   Sparkles,
-  Circle,
   Loader2,
+  X,
 } from 'lucide-react';
-import { OverviewDashboard } from './features/OverviewDashboard.tsx';
+import { OverviewDashboard, type NavSection } from './features/OverviewDashboard.tsx';
 import { JobsAndEvaluatorView } from './features/JobsAndEvaluatorView.tsx';
+import { GovtPortalsView } from './features/GovtPortalsView.tsx';
 import { CompaniesAndFundingView } from './features/CompaniesAndFundingView.tsx';
 import { PipelineAndContactsView } from './features/PipelineAndContactsView.tsx';
 import { ProfileAndAgentsView } from './features/ProfileAndAgentsView.tsx';
-import { Banner, relativeTime, extractApiError, type BannerTone } from './lib/ui.ts';
+import { relativeTime, extractApiError, type BannerTone } from './lib/ui.ts';
 import type {
   ParseResumePayload,
   ParseResumeResult,
@@ -33,45 +32,24 @@ import type {
   ApplyResumeResult,
 } from './lib/resume.ts';
 
-type NavSection =
-  | 'overview'
-  | 'jobs'
-  | 'companies'
-  | 'pipeline'
-  | 'profile'
-  | 'agents';
-
-// Server-side stages of the full discovery pipeline (displayed as a stepper overlay)
 const PIPELINE_STAGES = [
-  { label: 'Funding Scout', desc: 'Import funded startups & rounds' },
-  { label: 'Company Investigator', desc: 'Verify websites & register ATS sources' },
-  { label: 'Live Job Hunter', desc: 'Poll Greenhouse / Lever / Ashby over HTTP' },
-  { label: 'Match Evaluator', desc: 'Hard filters + 100-point scoring' },
-  { label: 'Contact Finder', desc: 'Public recruiter contacts & provenance' },
+  'Funding Scout',
+  'Investigator',
+  'Job Hunter',
+  'Evaluator',
+  'Contact Finder',
 ];
 
 function summarizePipelineOutput(output: any): string {
-  if (!output) return 'Full Discovery Pipeline completed.';
+  if (!output) return 'Discovery sync completed.';
   const parts: string[] = [];
   if (output.funding_scout)
-    parts.push(`Scout +${output.funding_scout.new_companies_created ?? 0} companies`);
-  if (output.company_investigator)
-    parts.push(
-      `Investigator verified ${output.company_investigator.companies_investigated ?? 0} · +${output.company_investigator.new_sources_registered ?? 0} ATS sources`
-    );
+    parts.push(`+${output.funding_scout.new_companies_created ?? 0} companies`);
   if (output.job_hunter)
-    parts.push(
-      `Hunter +${output.job_hunter.new_jobs_count ?? 0} new / ${output.job_hunter.updated_jobs_count ?? 0} refreshed`
-    );
+    parts.push(`+${output.job_hunter.new_jobs_count ?? 0} ATS jobs`);
   if (output.job_evaluator)
-    parts.push(
-      `Evaluator: ${output.job_evaluator.qualified ?? 0} qualified / ${output.job_evaluator.review ?? 0} review`
-    );
-  if (output.contact_finder)
-    parts.push(`Contacts +${output.contact_finder.new_contacts_found ?? 0}`);
-  return parts.length > 0
-    ? `Full Discovery Pipeline executed — ${parts.join(' · ')}.`
-    : 'Full Discovery Pipeline executed.';
+    parts.push(`${output.job_evaluator.qualified ?? 0} qualified`);
+  return parts.length > 0 ? `Sync complete — ${parts.join(' · ')}.` : 'Sync complete.';
 }
 
 export default function App() {
@@ -81,11 +59,10 @@ export default function App() {
   const [lastRefreshed, setLastRefreshed] = useState<Date | null>(null);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [runningPipeline, setRunningPipeline] = useState<boolean>(false);
-  const [pipelineStage, setPipelineStage] = useState<number>(-1); // -1 hidden, 0..4 in progress, 5 complete
-  const [pollingLiveAts, setPollingLiveAts] = useState<boolean>(false);
+  const [pipelineStage, setPipelineStage] = useState<number>(-1);
   const [banner, setBanner] = useState<{ tone: BannerTone; text: string } | null>(null);
 
-  // CRM State loaded from /api/v1/*
+  // CRM + Portal State
   const [overview, setOverview] = useState<any>(null);
   const [pipelineCounts, setPipelineCounts] = useState<Record<string, number>>({});
   const [alerts, setAlerts] = useState<any[]>([]);
@@ -98,10 +75,16 @@ export default function App() {
   const [agents, setAgents] = useState<any[]>([]);
   const [agentRuns, setAgentRuns] = useState<any[]>([]);
   const [sources, setSources] = useState<any[]>([]);
+  const [portalDirectory, setPortalDirectory] = useState<any[]>([]);
+  const [portalUpdates, setPortalUpdates] = useState<any[]>([]);
+  const [autoScheduler, setAutoScheduler] = useState<any>(null);
 
-  // Cross-section workflow state
   const [focusJobId, setFocusJobId] = useState<string | null>(null);
   const [pipelineSubview, setPipelineSubview] = useState<'pipeline' | 'outreach'>('pipeline');
+
+  const notify = useCallback((tone: BannerTone, text: string) => {
+    setBanner({ tone, text });
+  }, []);
 
   const loadAllCrmData = useCallback(async () => {
     setRefreshing(true);
@@ -119,6 +102,9 @@ export default function App() {
         agRes,
         runsRes,
         srcRes,
+        dirRes,
+        updRes,
+        sysRes,
       ] = await Promise.all([
         fetch('/api/v1/dashboard/overview'),
         fetch('/api/v1/dashboard/pipeline'),
@@ -132,6 +118,9 @@ export default function App() {
         fetch('/api/v1/agents'),
         fetch('/api/v1/agents/runs'),
         fetch('/api/v1/monitoring/sources'),
+        fetch('/api/v1/portals/directory'),
+        fetch('/api/v1/portals/updates'),
+        fetch('/api/v1/system/status'),
       ]);
 
       if (ovRes.ok) setOverview((await ovRes.json()).data);
@@ -146,14 +135,14 @@ export default function App() {
       if (agRes.ok) setAgents((await agRes.json()).data);
       if (runsRes.ok) setAgentRuns((await runsRes.json()).data);
       if (srcRes.ok) setSources((await srcRes.json()).data);
+      if (dirRes.ok) setPortalDirectory((await dirRes.json()).data);
+      if (updRes.ok) setPortalUpdates((await updRes.json()).data);
+      if (sysRes.ok) setAutoScheduler((await sysRes.json()).runtime_integration?.auto_scheduler || null);
 
-      const allFailed = [ovRes, pipeRes, alertsRes, jobsRes, compRes, appsRes, contactsRes, draftsRes, profRes, agRes, runsRes, srcRes].every(
-        (r) => !r.ok
-      );
+      const allFailed = [ovRes, pipeRes, alertsRes, jobsRes, compRes, profRes].every((r) => !r.ok);
       setLoadError(allFailed ? 'CRM API unreachable — is the JobHunt OS server running?' : null);
       if (!allFailed) setLastRefreshed(new Date());
-    } catch (err) {
-      console.error('Failed to load CRM data:', err);
+    } catch {
       setLoadError('CRM API unreachable — is the JobHunt OS server running?');
     } finally {
       setLoading(false);
@@ -165,14 +154,12 @@ export default function App() {
     loadAllCrmData();
   }, [loadAllCrmData]);
 
-  // Auto-dismiss success/info banners after 8 seconds (errors stay until dismissed)
   useEffect(() => {
     if (!banner || banner.tone === 'error') return;
-    const t = setTimeout(() => setBanner(null), 8000);
+    const t = setTimeout(() => setBanner(null), 7000);
     return () => clearTimeout(t);
   }, [banner]);
 
-  // Keyboard shortcuts: 1–6 switch sections (ignored while typing in fields)
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -185,84 +172,99 @@ export default function App() {
       )
         return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      const order: NavSection[] = ['overview', 'jobs', 'companies', 'pipeline', 'profile', 'agents'];
+      const order: NavSection[] = [
+        'overview',
+        'private',
+        'govt',
+        'companies',
+        'pipeline',
+        'profile',
+        'agents',
+      ];
       const idx = Number(e.key);
-      if (idx >= 1 && idx <= 6) setActiveSection(order[idx - 1]);
+      if (idx >= 1 && idx <= order.length) setActiveSection(order[idx - 1]);
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, []);
 
-  // End-to-End Discovery Pipeline Trigger (5 deterministic stages)
-  const handleRunFullPipeline = async () => {
+  // Unified Full Sync (Pipeline + Cutshort/Public Boards + Govt Portals)
+  const handleRunFullSync = async () => {
     setRunningPipeline(true);
     setBanner(null);
     setPipelineStage(0);
-    const timer = setInterval(() => setPipelineStage((s) => Math.min(s + 1, 4)), 1200);
+    const timer = setInterval(() => setPipelineStage((s) => Math.min(s + 1, 4)), 1100);
     try {
-      const res = await fetch('/api/v1/agents/full-pipeline/run', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ live_network: true }),
-      });
-      if (!res.ok) throw new Error(await extractApiError(res, 'Pipeline run failed'));
-      const json = await res.json();
+      const [pipeRes] = await Promise.all([
+        fetch('/api/v1/agents/full-pipeline/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ live_network: true }),
+        }),
+        fetch('/api/v1/jobs/discover', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ boards: ['remotive', 'arbeitnow', 'remoteok', 'cutshort'] }),
+        }),
+        fetch('/api/v1/portals/updates/refresh', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ max_per_portal: 8 }),
+        }),
+      ]);
+      if (!pipeRes.ok) throw new Error(await extractApiError(pipeRes, 'Sync failed'));
+      const json = await pipeRes.json();
       clearInterval(timer);
       setPipelineStage(5);
       await loadAllCrmData();
-      setBanner({ tone: 'success', text: summarizePipelineOutput(json.data?.output) });
-      setTimeout(() => setPipelineStage(-1), 1400);
+      notify('success', summarizePipelineOutput(json.data?.output));
+      setTimeout(() => setPipelineStage(-1), 1200);
     } catch (err: any) {
       clearInterval(timer);
       setPipelineStage(-1);
-      setBanner({ tone: 'error', text: `Pipeline error: ${err.message}` });
+      notify('error', `Sync error: ${err.message}`);
     } finally {
       setRunningPipeline(false);
     }
   };
 
-  // Real-Time Live ATS Poll (Greenhouse & Ashby Public APIs)
-  const handlePollLiveAts = async () => {
-    setPollingLiveAts(true);
-    setBanner(null);
-    try {
-      const res = await fetch('/api/v1/jobs/poll-live', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-      });
-      if (!res.ok) throw new Error(await extractApiError(res, 'Live ATS poll failed'));
-      const json = await res.json();
-      const output = json.data?.hunter_run?.output || {};
-      const liveFetched = output.live_network_jobs_fetched ?? 0;
-      const inserted = output.new_jobs_count ?? 0;
-      const updated = output.updated_jobs_count ?? 0;
-      await loadAllCrmData();
-      setBanner({
-        tone: 'success',
-        text: `Live ATS Poll completed over HTTP (Greenhouse & Ashby): ${liveFetched} live postings fetched · ${inserted} new jobs added · ${updated} existing jobs refreshed & re-evaluated.`,
-      });
-    } catch (err: any) {
-      setBanner({ tone: 'error', text: `Live ATS poll error: ${err.message}` });
-    } finally {
-      setPollingLiveAts(false);
-    }
-  };
-
-  // Action Handlers passed to Feature Views (all surface API errors)
   const handleDiscoverJobs = async (query?: string) => {
     const res = await fetch('/api/v1/jobs/discover', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query: query?.trim() || undefined }),
+      body: JSON.stringify({
+        query: query?.trim() || undefined,
+        boards: ['remotive', 'arbeitnow', 'remoteok', 'cutshort'],
+      }),
     });
-    if (!res.ok) throw new Error(await extractApiError(res, 'Job scraping discovery failed'));
+    if (!res.ok) throw new Error(await extractApiError(res, 'Private job discovery failed'));
     const json = await res.json();
     const d = json.data || {};
     await loadAllCrmData();
-    setBanner({
-      tone: 'success',
-      text: `Web Discovery ("${d.query}"): ${d.scraped_count ?? 0} scraped across ${d.boards_checked ?? 0} boards · ${d.qualified_count ?? 0} qualified · ${d.review_count ?? 0} review.`,
+    notify(
+      'success',
+      `Scraped ${d.scraped_count ?? 0} openings (${d.qualified_count ?? 0} qualified · ${
+        d.review_count ?? 0
+      } review).`
+    );
+  };
+
+  const handleRefreshGovtUpdates = async () => {
+    const res = await fetch('/api/v1/portals/updates/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ max_per_portal: 10 }),
     });
+    if (!res.ok) throw new Error(await extractApiError(res, 'Govt portal refresh failed'));
+    const json = await res.json();
+    const d = json.data || {};
+    await loadAllCrmData();
+    notify(
+      'success',
+      `Fetched ${d.total_fetched ?? 0} govt updates (${d.eligible_count ?? 0} eligible · ${
+        d.check_required_count ?? 0
+      } check PDF).`
+    );
   };
 
   const handleApplyBot = async (jobId: string, markApplied = false) => {
@@ -278,10 +280,12 @@ export default function App() {
     const json = await res.json();
     await loadAllCrmData();
     const d = json.data || {};
-    setBanner({
-      tone: 'success',
-      text: `Apply Bot (${d.bot_status}): application ${d.application?.status}, ${d.contacts_found ?? 0} contact(s) found, outreach draft ${d.outreach_draft ? 'created (PENDING_APPROVAL)' : 'ready'}, follow-up scheduled for ${String(d.follow_up_at || '').slice(0, 10)}.`,
-    });
+    notify(
+      'success',
+      `Apply Bot (${d.bot_status}): ${d.application?.status}, follow-up ${String(
+        d.follow_up_at || ''
+      ).slice(0, 10)}.`
+    );
     return d;
   };
 
@@ -304,20 +308,17 @@ export default function App() {
   const handleCreateDraftForJob = async (jobId: string, companyId: string) => {
     const companyContact = contacts.find((c) => c.company_id === companyId);
     if (!companyContact) {
-      setBanner({
-        tone: 'error',
-        text: 'No public contact found for this company yet — run Contact Finder in Pipeline & Outreach first.',
-      });
+      notify(
+        'error',
+        'No contact for this company yet — run Contact Finder in Pipeline & Outreach first.'
+      );
       return;
     }
     const existing = drafts.find((d) => d.contact_id === companyContact.id && d.job_id === jobId);
     if (existing) {
       setPipelineSubview('outreach');
       setActiveSection('pipeline');
-      setBanner({
-        tone: 'info',
-        text: `A draft to ${companyContact.name} for this job already exists — review it in the Outreach queue.`,
-      });
+      notify('info', `Draft to ${companyContact.name} already exists in Outreach.`);
       return;
     }
     const res = await fetch('/api/v1/outreach/drafts', {
@@ -329,10 +330,7 @@ export default function App() {
     await loadAllCrmData();
     setPipelineSubview('outreach');
     setActiveSection('pipeline');
-    setBanner({
-      tone: 'success',
-      text: `Personalized draft generated for ${companyContact.name} — locked to PENDING_APPROVAL until you approve it.`,
-    });
+    notify('success', `Draft created for ${companyContact.name} (Pending Approval).`);
   };
 
   const handleAddCompany = async (payload: Record<string, any>) => {
@@ -371,7 +369,7 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ notes }),
     });
-    if (!res.ok) throw new Error(await extractApiError(res, 'Could not append activity note'));
+    if (!res.ok) throw new Error(await extractApiError(res, 'Could not append note'));
     await loadAllCrmData();
   };
 
@@ -396,9 +394,7 @@ export default function App() {
   };
 
   const handleApproveDraft = async (draftId: string) => {
-    const res = await fetch(`/api/v1/outreach/drafts/${draftId}/approve`, {
-      method: 'POST',
-    });
+    const res = await fetch(`/api/v1/outreach/drafts/${draftId}/approve`, { method: 'POST' });
     if (!res.ok) throw new Error(await extractApiError(res, 'Approval failed'));
     await loadAllCrmData();
   };
@@ -448,7 +444,6 @@ export default function App() {
     await loadAllCrmData();
   };
 
-  // Resume Import: parse-only (no persistence) — user reviews before applying
   const handleParseResume = async (payload: ParseResumePayload): Promise<ParseResumeResult> => {
     const res = await fetch('/api/v1/profile/resume/parse', {
       method: 'POST',
@@ -460,7 +455,6 @@ export default function App() {
     return json.data as ParseResumeResult;
   };
 
-  // Resume Import: apply reviewed data to the profile (persist + re-score jobs)
   const handleApplyResume = async (payload: ApplyResumePayload): Promise<ApplyResumeResult> => {
     const res = await fetch('/api/v1/profile/resume/apply', {
       method: 'POST',
@@ -479,7 +473,7 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ live_network: agentName === 'job-hunter' }),
     });
-    if (!res.ok) throw new Error(await extractApiError(res, `Agent ${agentName} run failed`));
+    if (!res.ok) throw new Error(await extractApiError(res, `Agent ${agentName} failed`));
     await loadAllCrmData();
   };
 
@@ -491,29 +485,96 @@ export default function App() {
 
   const handleMarkAlertRead = async (alertId: string) => {
     const res = await fetch(`/api/v1/dashboard/alerts/${alertId}/read`, { method: 'PATCH' });
-    if (!res.ok) throw new Error(await extractApiError(res, 'Could not mark alert as read'));
+    if (!res.ok) throw new Error(await extractApiError(res, 'Could not mark alert read'));
     await loadAllCrmData();
   };
 
-  // Navigation metadata
   const sectionLabels: Record<NavSection, string> = {
-    overview: 'CRM Overview & Alerts',
-    jobs: 'Jobs & Match Evaluator',
-    companies: 'Companies & Funding Scout',
-    pipeline: 'Pipeline & Outreach Approval',
-    profile: 'Candidate Profile & Rules',
-    agents: 'Agents & ATS Sources',
+    overview: 'Overview & Alerts',
+    private: 'Private Jobs & Portals',
+    govt: 'Govt Jobs & Eligibility',
+    companies: 'Companies & Funding',
+    pipeline: 'Pipeline & Outreach',
+    profile: 'Profile & Resume',
+    agents: 'Automation & Sources',
   };
 
   const unreadAlertCount = alerts.filter((a) => !a.read_at).length;
 
-  const navItems: Array<{ id: NavSection; label: string; icon: React.ComponentType<any>; count?: number }> = [
-    { id: 'overview', label: 'Overview', icon: LayoutDashboard, count: unreadAlertCount > 0 ? unreadAlertCount : undefined },
-    { id: 'jobs', label: 'Jobs & Evaluator', icon: Briefcase, count: jobs.length },
-    { id: 'companies', label: 'Companies & Funding', icon: Building2, count: companies.length },
-    { id: 'pipeline', label: 'Pipeline & Outreach', icon: Kanban, count: applications.length },
-    { id: 'profile', label: 'Candidate Profile', icon: UserCheck, count: profile?.skills?.length },
-    { id: 'agents', label: 'Agents & Sources', icon: Cpu, count: sources.length },
+  const sidebarGroups: Array<{
+    title: string;
+    items: Array<{
+      id: NavSection;
+      label: string;
+      icon: React.ComponentType<any>;
+      count?: number;
+      shortcut: number;
+    }>;
+  }> = [
+    {
+      title: 'Workspace',
+      items: [
+        {
+          id: 'overview',
+          label: 'Overview',
+          icon: LayoutDashboard,
+          count: unreadAlertCount > 0 ? unreadAlertCount : undefined,
+          shortcut: 1,
+        },
+        {
+          id: 'profile',
+          label: 'Profile & Resume',
+          icon: UserCheck,
+          count: profile?.skills?.length,
+          shortcut: 6,
+        },
+      ],
+    },
+    {
+      title: 'Job Portals',
+      items: [
+        {
+          id: 'private',
+          label: 'Private Jobs',
+          icon: Briefcase,
+          count: jobs.length,
+          shortcut: 2,
+        },
+        {
+          id: 'govt',
+          label: 'Govt & Exams',
+          icon: Landmark,
+          count: portalUpdates.length,
+          shortcut: 3,
+        },
+      ],
+    },
+    {
+      title: 'CRM & Automation',
+      items: [
+        {
+          id: 'companies',
+          label: 'Companies',
+          icon: Building2,
+          count: companies.length,
+          shortcut: 4,
+        },
+        {
+          id: 'pipeline',
+          label: 'Pipeline & Outreach',
+          icon: Kanban,
+          count: applications.length,
+          shortcut: 5,
+        },
+        {
+          id: 'agents',
+          label: 'Automation & Sources',
+          icon: Cpu,
+          count: sources.length,
+          shortcut: 7,
+        },
+      ],
+    },
   ];
 
   const metrics = overview?.metrics || {};
@@ -521,129 +582,143 @@ export default function App() {
     () => jobs.filter((j) => j.evaluation?.decision === 'QUALIFIED'),
     [jobs]
   );
+  const eligiblePortalUpdates = useMemo(
+    () => portalUpdates.filter((u) => u.eligibility?.status === 'ELIGIBLE'),
+    [portalUpdates]
+  );
 
-  // Onboarding checklist state (drives the first-run workflow)
-  const onboarding = useMemo(() => {
-    const profileDone = Boolean(profile?.full_name) && (profile?.skills?.length ?? 0) > 0;
-    const companiesDone = companies.length > 0;
-    const sourcesDone = sources.length > 0;
-    const jobsDone = jobs.length > 0;
-    const allDone = profileDone && companiesDone && sourcesDone && jobsDone;
-    return { profileDone, companiesDone, sourcesDone, jobsDone, allDone };
-  }, [profile, companies, sources, jobs]);
+  const profileComplete = Boolean(profile?.full_name) && (profile?.skills?.length ?? 0) > 0;
 
   const funnelSegments = [
-    { key: 'SAVED', label: 'Saved', tone: 'bg-slate-500' },
-    { key: 'READY_TO_APPLY', label: 'Ready', tone: 'bg-amber-500' },
-    { key: 'APPLIED', label: 'Applied', tone: 'bg-indigo-500' },
-    { key: 'SHORTLISTED', label: 'Shortlisted', tone: 'bg-cyan-500' },
-    { key: 'INTERVIEWING', label: 'Interviewing', tone: 'bg-sky-400' },
+    { key: 'SAVED', label: 'Saved', tone: 'bg-stone-400' },
+    { key: 'READY_TO_APPLY', label: 'Ready', tone: 'bg-amber-400' },
+    { key: 'APPLIED', label: 'Applied', tone: 'bg-amber-600' },
+    { key: 'SHORTLISTED', label: 'Shortlisted', tone: 'bg-sky-500' },
+    { key: 'INTERVIEWING', label: 'Interviewing', tone: 'bg-sky-600' },
     { key: 'OFFER', label: 'Offer', tone: 'bg-emerald-500' },
-    { key: 'REJECTED', label: 'Rejected', tone: 'bg-rose-500' },
-    { key: 'GHOSTED', label: 'Ghosted', tone: 'bg-slate-700' },
+    { key: 'REJECTED', label: 'Rejected', tone: 'bg-rose-400' },
+    { key: 'GHOSTED', label: 'Ghosted', tone: 'bg-stone-300' },
   ].filter((seg) => (pipelineCounts[seg.key] || 0) > 0);
 
   const funnelTotal = funnelSegments.reduce((sum, seg) => sum + (pipelineCounts[seg.key] || 0), 0);
 
   const bannerStyles: Record<BannerTone, string> = {
-    success: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300',
-    error: 'border-rose-500/40 bg-rose-500/10 text-rose-300',
-    info: 'border-indigo-500/40 bg-indigo-500/10 text-indigo-300',
+    success: 'border-emerald-200 bg-emerald-50 text-emerald-900',
+    error: 'border-rose-200 bg-rose-50 text-rose-900',
+    info: 'border-amber-300 bg-amber-50 text-amber-950',
   };
   const bannerIcon: Record<BannerTone, React.ReactNode> = {
-    success: <CheckCircle2 className="w-4 h-4 shrink-0" />,
-    error: <AlertTriangle className="w-4 h-4 shrink-0" />,
-    info: <Info className="w-4 h-4 shrink-0" />,
+    success: <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />,
+    error: <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />,
+    info: <Info className="w-4 h-4 text-amber-700 shrink-0" />,
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col lg:flex-row font-sans">
-      {/* Sidebar Navigation (256px width on desktop) */}
-      <aside className="w-full lg:w-64 bg-slate-900/90 border-b lg:border-b-0 lg:border-r border-slate-800 shrink-0 flex flex-col justify-between">
+    <div className="min-h-screen bg-[#FFFDF8] text-stone-900 flex flex-col lg:flex-row font-sans">
+      {/* Warm Cream Sidebar */}
+      <aside className="w-full lg:w-64 bg-[#FEF8EC] border-b lg:border-b-0 lg:border-r border-amber-200/80 shrink-0 flex flex-col justify-between">
         <div>
-          <div className="h-16 px-6 flex items-center justify-between border-b border-slate-800">
-            <span className="text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0">
-              JobHunt OS
-            </span>
+          <div className="h-16 px-5 flex items-center justify-between border-b border-amber-200/80">
+            <div className="flex items-center gap-2">
+              <span className="w-2.5 h-2.5 rounded-full bg-amber-600" />
+              <span className="text-base font-bold tracking-tight text-stone-900">
+                JobHunt OS
+              </span>
+            </div>
             {unreadAlertCount > 0 && (
-              <span className="flex items-center gap-1 text-[11px] font-medium text-amber-400 bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 rounded-full">
-                <Bell className="w-3 h-3" />
+              <span className="flex items-center gap-1 text-[11px] font-semibold text-amber-900 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded-full">
+                <Bell className="w-3 h-3 text-amber-700" />
                 {unreadAlertCount}
               </span>
             )}
           </div>
 
-          {/* Primary Navigation: Responsive horizontal scroll on mobile (<lg), vertical stack on desktop (>=lg). Future UX improvement: collapsible hamburger drawer. */}
-          <nav className="p-3 flex lg:flex-col gap-1 overflow-x-auto" aria-label="Primary CRM Navigation">
-            {navItems.map((item, idx) => {
-              const Icon = item.icon;
-              const isActive = activeSection === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveSection(item.id)}
-                  title={`${item.label} (shortcut: ${idx + 1})`}
-                  className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    isActive
-                      ? 'bg-indigo-600 text-white'
-                      : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/60'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5">
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span>{item.label}</span>
-                  </div>
-                  {item.count !== undefined && item.count > 0 && (
-                    <span
-                      className={`font-mono tabular-nums text-[11px] px-1.5 rounded ${
+          <nav
+            className="p-3 flex lg:flex-col gap-3 overflow-x-auto"
+            aria-label="Primary CRM Navigation"
+          >
+            {sidebarGroups.map((group) => (
+              <div key={group.title} className="flex lg:flex-col gap-1 shrink-0">
+                <div className="hidden lg:block px-3 pt-1 pb-1 text-[10px] font-bold uppercase tracking-wider text-amber-800/70">
+                  {group.title}
+                </div>
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeSection === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setActiveSection(item.id)}
+                      title={`${item.label} (shortcut: ${item.shortcut})`}
+                      className={`flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 border ${
                         isActive
-                          ? 'text-indigo-100 bg-indigo-500/40'
-                          : item.id === 'overview'
-                          ? 'text-amber-400'
-                          : 'text-slate-500'
+                          ? 'bg-white text-stone-900 border-amber-300 shadow-sm'
+                          : 'text-stone-600 border-transparent hover:text-stone-900 hover:bg-amber-100/60'
                       }`}
                     >
-                      {item.count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+                      <div className="flex items-center gap-2.5">
+                        <Icon
+                          className={`w-4 h-4 shrink-0 ${
+                            isActive ? 'text-amber-600' : 'text-stone-500'
+                          }`}
+                        />
+                        <span>{item.label}</span>
+                      </div>
+                      {item.count !== undefined && item.count > 0 && (
+                        <span
+                          className={`font-mono tabular-nums text-[11px] px-1.5 py-0.5 rounded-md ${
+                            isActive
+                              ? 'bg-amber-100 text-amber-900'
+                              : 'text-stone-500 bg-amber-100/50'
+                          }`}
+                        >
+                          {item.count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
           </nav>
         </div>
 
-        {/* Candidate Profile Summary in Sidebar Footer (real data) */}
-        <div className="hidden lg:block p-4 border-t border-slate-800 text-xs space-y-1">
-          <div className="font-semibold text-slate-200 truncate">
+        {/* Profile Footer */}
+        <div className="hidden lg:block p-4 border-t border-amber-200/80 text-xs space-y-1 bg-amber-50/50">
+          <div className="font-semibold text-stone-900 truncate">
             {profile?.full_name || 'Candidate profile not set'}
           </div>
-          <div className="text-slate-400 font-mono tabular-nums">
-            Profile v{profile?.profile_version ?? 1} · {profile?.skills?.length ?? 0} skills
+          <div className="text-stone-500 font-mono tabular-nums">
+            v{profile?.profile_version ?? 1} · {profile?.skills?.length ?? 0} skills
           </div>
-          <div className="text-[11px] text-slate-500">
-            Target:{' '}
-            {profile?.preferences?.remote_only ? 'Remote' : 'Any mode'} · ≥{' '}
+          <div className="text-[11px] text-stone-500">
+            {profile?.preferences?.remote_only ? 'Remote only' : 'All modes'} · ≥{' '}
             {(profile?.preferences?.minimum_salary ?? 0).toLocaleString()}{' '}
             {profile?.preferences?.salary_currency || 'INR'}
           </div>
         </div>
       </aside>
 
-      {/* Main Content Workspace */}
+      {/* Main Content */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Bar: Breadcrumb + Workspace Actions */}
-        <header className="h-16 px-6 border-b border-slate-800 bg-slate-900/50 flex items-center justify-between gap-4">
-          <div className="text-sm font-medium text-slate-300 truncate">
-            <span className="text-slate-500">Workspace</span>
-            <span className="mx-2 text-slate-600">/</span>
-            <span className="text-white font-semibold">{sectionLabels[activeSection]}</span>
+        {/* Minimal Warm Header */}
+        <header className="h-16 px-6 border-b border-amber-200/80 bg-white/80 backdrop-blur-sm flex items-center justify-between gap-4 sticky top-0 z-10">
+          <div className="text-sm font-medium text-stone-500 truncate">
+            <span>Workspace</span>
+            <span className="mx-2 text-amber-300">/</span>
+            <span className="text-stone-900 font-bold">{sectionLabels[activeSection]}</span>
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            {autoScheduler?.enabled && (
+              <span className="hidden md:inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                Auto-Sync {autoScheduler.interval_minutes}m
+              </span>
+            )}
             {lastRefreshed && (
-              <span className="hidden xl:flex items-center gap-1.5 text-[11px] text-slate-500 font-mono tabular-nums">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+              <span className="hidden xl:inline text-[11px] text-stone-400 font-mono tabular-nums">
                 Synced {relativeTime(lastRefreshed.toISOString())}
               </span>
             )}
@@ -651,46 +726,39 @@ export default function App() {
               type="button"
               onClick={loadAllCrmData}
               disabled={refreshing}
-              title="Reload all CRM data"
-              className="px-2.5 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 rounded-lg transition-colors"
+              title="Reload data"
+              className="p-2 bg-white hover:bg-amber-50 border border-stone-200 text-stone-600 rounded-xl transition-colors"
             >
               <RotateCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             </button>
 
             <button
               type="button"
-              disabled={pollingLiveAts || runningPipeline}
-              onClick={handlePollLiveAts}
-              className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-medium rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+              disabled={runningPipeline}
+              onClick={handleRunFullSync}
+              className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-xl transition-colors inline-flex items-center gap-1.5 shadow-sm whitespace-nowrap disabled:opacity-50"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${pollingLiveAts ? 'animate-spin' : ''}`} />
-              <span>{pollingLiveAts ? 'Fetching Live ATS...' : 'Poll Live ATS Jobs'}</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={runningPipeline || pollingLiveAts}
-              onClick={handleRunFullPipeline}
-              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <Play className="w-3.5 h-3.5" />
-              <span>{runningPipeline ? 'Running Pipeline...' : 'Run Discovery Pipeline'}</span>
+              {runningPipeline ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Play className="w-3.5 h-3.5" />
+              )}
+              <span>{runningPipeline ? 'Syncing...' : 'Sync All Portals'}</span>
             </button>
           </div>
         </header>
 
-        {/* Main Viewport */}
-        <main className="flex-1 p-6 max-w-7xl w-full mx-auto space-y-6">
+        <main className="flex-1 p-6 max-w-7xl w-full mx-auto space-y-5">
           {loadError && (
-            <div className="px-4 py-3 rounded-xl bg-rose-500/10 border border-rose-500/40 text-xs text-rose-300 flex items-center justify-between gap-4">
+            <div className="px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900 flex items-center justify-between gap-4">
               <span className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
                 {loadError}
               </span>
               <button
                 type="button"
                 onClick={loadAllCrmData}
-                className="px-3 py-1.5 bg-rose-500/20 hover:bg-rose-500/30 rounded-lg font-medium shrink-0"
+                className="px-3 py-1 bg-rose-100 hover:bg-rose-200 rounded-lg font-semibold shrink-0"
               >
                 Retry
               </button>
@@ -699,63 +767,57 @@ export default function App() {
 
           {banner && (
             <div
-              className={`px-4 py-3 rounded-xl border text-xs flex items-start justify-between gap-4 ${bannerStyles[banner.tone]}`}
+              className={`px-4 py-3 rounded-xl border text-xs flex items-center justify-between gap-4 shadow-sm ${bannerStyles[banner.tone]}`}
               role="status"
             >
-              <span className="flex items-start gap-2 leading-relaxed">
+              <span className="flex items-center gap-2 leading-relaxed">
                 {bannerIcon[banner.tone]}
                 <span>{banner.text}</span>
               </span>
               <button
                 type="button"
                 onClick={() => setBanner(null)}
-                className="text-slate-400 hover:text-white shrink-0"
+                className="text-stone-500 hover:text-stone-900 shrink-0"
                 aria-label="Dismiss notification"
               >
-                Dismiss
+                <X className="w-4 h-4" />
               </button>
             </div>
           )}
 
-          {/* Full Pipeline Stage Overlay */}
           {pipelineStage >= 0 && (
-            <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/5 p-5">
-              <div className="flex items-center justify-between mb-4">
-                <h2 className="text-sm font-semibold text-white flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 text-indigo-400" />
-                  Discovery Pipeline — 5 Deterministic Stages
-                </h2>
-                <span className="text-xs font-mono text-indigo-300">
-                  {pipelineStage >= 5 ? 'COMPLETED' : `Stage ${Math.min(pipelineStage + 1, 5)} / 5`}
+            <div className="rounded-2xl border border-amber-300 bg-amber-50/70 p-4 space-y-2.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold text-stone-900 inline-flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4 text-amber-600" />
+                  Syncing Private Boards, ATS Feeds &amp; Govt Portals
+                </span>
+                <span className="font-mono text-amber-800">
+                  {pipelineStage >= 5 ? 'Done' : `${Math.min(pipelineStage + 1, 5)} / 5`}
                 </span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+              <div className="flex flex-wrap gap-2">
                 {PIPELINE_STAGES.map((stage, idx) => {
                   const done = pipelineStage > idx || pipelineStage >= 5;
                   const active = pipelineStage === idx && pipelineStage < 5;
                   return (
-                    <div
-                      key={stage.label}
-                      className={`p-3 rounded-lg border text-xs space-y-1 transition-colors ${
+                    <span
+                      key={stage}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs border ${
                         done
-                          ? 'border-emerald-500/40 bg-emerald-500/10'
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                           : active
-                          ? 'border-indigo-500/50 bg-indigo-500/10'
-                          : 'border-slate-800 bg-slate-950/60'
+                          ? 'border-amber-300 bg-white text-amber-900 font-medium'
+                          : 'border-stone-200 bg-white/60 text-stone-400'
                       }`}
                     >
-                      <div className="flex items-center gap-1.5 font-semibold text-slate-200">
-                        {done ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                        ) : active ? (
-                          <Loader2 className="w-3.5 h-3.5 text-indigo-400 shrink-0 animate-spin" />
-                        ) : (
-                          <Circle className="w-3 h-3 text-slate-600 shrink-0" />
-                        )}
-                        <span>{stage.label}</span>
-                      </div>
-                      <p className="text-[11px] text-slate-500 leading-snug">{stage.desc}</p>
-                    </div>
+                      {done ? (
+                        <Check className="w-3 h-3" />
+                      ) : active ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : null}
+                      {stage}
+                    </span>
                   );
                 })}
               </div>
@@ -768,54 +830,57 @@ export default function App() {
                 {[1, 2, 3, 4].map((n) => (
                   <div
                     key={n}
-                    className="h-24 rounded-xl bg-slate-900/60 border border-slate-800 animate-pulse"
+                    className="h-24 rounded-2xl bg-amber-50/70 border border-amber-200/60 animate-pulse"
                   />
                 ))}
               </div>
-              <div className="h-96 rounded-xl bg-slate-900/60 border border-slate-800 animate-pulse" />
+              <div className="h-96 rounded-2xl bg-amber-50/70 border border-amber-200/60 animate-pulse" />
             </div>
           ) : (
             <>
-              {/* 1. OVERVIEW DASHBOARD */}
               {activeSection === 'overview' && (
                 <OverviewDashboard
-                  onboarding={onboarding}
+                  profileComplete={profileComplete}
                   metrics={metrics}
                   pipelineCounts={pipelineCounts}
                   funnelSegments={funnelSegments}
                   funnelTotal={funnelTotal}
                   qualifiedJobsList={qualifiedJobsList}
+                  eligiblePortalUpdates={eligiblePortalUpdates}
                   alerts={alerts}
-                  agentRuns={agentRuns}
-                  runningPipeline={runningPipeline}
-                  pollingLiveAts={pollingLiveAts}
                   onNavigate={setActiveSection}
                   onSetPipelineSubview={setPipelineSubview}
-                  onRunFullPipeline={handleRunFullPipeline}
-                  onPollLiveAts={handlePollLiveAts}
                   onFocusJob={(id) => setFocusJobId(id)}
                   onMarkAlertRead={handleMarkAlertRead}
                   onSetBanner={setBanner}
                 />
               )}
 
-              {/* 2. JOBS & EVALUATOR */}
-              {activeSection === 'jobs' && (
+              {activeSection === 'private' && (
                 <JobsAndEvaluatorView
                   jobs={jobs}
+                  portals={portalDirectory}
                   profile={profile}
                   focusJobId={focusJobId}
                   onFocusJobConsumed={() => setFocusJobId(null)}
-                  onRefreshJobs={handlePollLiveAts}
                   onDiscoverJobs={handleDiscoverJobs}
                   onApplyBot={handleApplyBot}
                   onEvaluateJob={handleEvaluateJob}
                   onSaveJobToPipeline={handleSaveJobToPipeline}
                   onCreateDraftForJob={handleCreateDraftForJob}
+                  onNotify={notify}
                 />
               )}
 
-              {/* 3. COMPANIES & FUNDING SCOUT */}
+              {activeSection === 'govt' && (
+                <GovtPortalsView
+                  updates={portalUpdates}
+                  portals={portalDirectory}
+                  onRefreshGovt={handleRefreshGovtUpdates}
+                  onNotify={notify}
+                />
+              )}
+
               {activeSection === 'companies' && (
                 <CompaniesAndFundingView
                   companies={companies}
@@ -824,10 +889,10 @@ export default function App() {
                   }}
                   onInvestigateCompany={handleInvestigateCompany}
                   onAddCompany={handleAddCompany}
+                  onNotify={notify}
                 />
               )}
 
-              {/* 4. PIPELINE & OUTREACH */}
               {activeSection === 'pipeline' && (
                 <PipelineAndContactsView
                   subView={pipelineSubview}
@@ -854,10 +919,10 @@ export default function App() {
                   onDiscardDraft={handleDiscardDraft}
                   onApproveDraft={handleApproveDraft}
                   onSendDraft={handleSendDraft}
+                  onNotify={notify}
                 />
               )}
 
-              {/* 5. CANDIDATE PROFILE */}
               {activeSection === 'profile' && (
                 <ProfileAndAgentsView
                   mode="profile"
@@ -865,6 +930,7 @@ export default function App() {
                   agents={agents}
                   agentRuns={agentRuns}
                   sources={sources}
+                  autoScheduler={autoScheduler}
                   onUpdateProfile={handleUpdateProfile}
                   onAddSkill={handleAddSkill}
                   onDeleteSkill={handleDeleteSkill}
@@ -872,10 +938,10 @@ export default function App() {
                   onCheckSource={handleCheckSource}
                   onParseResume={handleParseResume}
                   onApplyResume={handleApplyResume}
+                  onNotify={notify}
                 />
               )}
 
-              {/* 6. AGENTS & ATS SOURCES */}
               {activeSection === 'agents' && (
                 <ProfileAndAgentsView
                   mode="agents"
@@ -883,6 +949,7 @@ export default function App() {
                   agents={agents}
                   agentRuns={agentRuns}
                   sources={sources}
+                  autoScheduler={autoScheduler}
                   onUpdateProfile={handleUpdateProfile}
                   onAddSkill={handleAddSkill}
                   onDeleteSkill={handleDeleteSkill}
@@ -890,6 +957,7 @@ export default function App() {
                   onCheckSource={handleCheckSource}
                   onParseResume={handleParseResume}
                   onApplyResume={handleApplyResume}
+                  onNotify={notify}
                 />
               )}
             </>
