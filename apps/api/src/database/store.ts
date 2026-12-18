@@ -42,6 +42,7 @@ import {
   sanitizeUntrustedText,
   getCompanyCareerPage,
   isSafeExternalUrl,
+  resolveSafeJobUrl,
   safeFetch,
 } from '../services/coreEngine.ts';
 import { fetchLiveJobsFromAts, probeLiveCompanyAts } from '../services/atsLiveAdapter.ts';
@@ -891,8 +892,22 @@ export class JobHuntStore {
 
     if (record.decision === 'QUALIFIED') {
       const company = this.companies.get(job.company_id);
+      const validApplyUrl = resolveSafeJobUrl(job.apply_url);
+      const rawCareer = company?.metadata?.career_page;
+      const isGuessedCareer =
+        typeof rawCareer === 'string' && /\/careers?\/?$/i.test(rawCareer.trim());
+      const validCareerUrl = !isGuessedCareer ? resolveSafeJobUrl(rawCareer) : null;
+      const validSourceUrl = resolveSafeJobUrl(job.source_url);
+      const linkUrl = validApplyUrl || validCareerUrl || validSourceUrl;
+      const linkLabel = validApplyUrl
+        ? 'Apply to Job'
+        : validCareerUrl
+        ? 'View Company Careers'
+        : 'View Source Listing';
+
       const notifTitle = `Qualified Match (${record.score}/100): ${job.title} at ${company?.name || 'Company'}`;
-      const notifMsg = `${record.reasoning} Work mode: ${job.work_mode}. Apply: ${job.apply_url || company?.metadata?.career_page || ''}`;
+      const telegramBody = `${record.reasoning}\nWork mode: ${job.work_mode}${job.location ? ` · Location: ${job.location}` : ''}`;
+      const notifMsg = linkUrl ? `${telegramBody}. Apply: ${linkUrl}` : telegramBody;
       const { created } = this.createIdempotentNotification({
         user_id: profile.user_id,
         type: 'QUALIFIED_JOB',
@@ -903,7 +918,11 @@ export class JobHuntStore {
         delivery_channel: profile.preferences.telegram_alerts_enabled ? 'TELEGRAM' : 'IN_APP',
       });
       if (created && process.env.NODE_ENV !== 'test') {
-        dispatchTelegramNotification(notifTitle, notifMsg).catch(() => {});
+        dispatchTelegramNotification(notifTitle, telegramBody, {
+          chatId: profile.preferences?.telegram_chat_id,
+          linkUrl,
+          linkLabel,
+        }).catch(() => {});
       }
     }
 
@@ -1513,7 +1532,9 @@ export class JobHuntStore {
       if (created) {
         remindersCreated++;
         if (telegramEnabled) {
-          void dispatchTelegramNotification(title, message).catch(() => {});
+          void dispatchTelegramNotification(title, message, {
+            chatId: profile.preferences?.telegram_chat_id,
+          }).catch(() => {});
         }
       }
     }

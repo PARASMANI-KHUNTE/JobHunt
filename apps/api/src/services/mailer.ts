@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { isSafeExternalUrl } from './coreEngine.ts';
 
 export interface OutboundEmailRequest {
   to: string;
@@ -154,36 +155,75 @@ export async function dispatchApprovedEmail(req: OutboundEmailRequest): Promise<
   };
 }
 
+export interface TelegramNotificationOptions {
+  chatId?: string | null;
+  linkUrl?: string | null;
+  linkLabel?: string;
+}
+
+function escapeTelegramHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function escapeTelegramHref(url: string): string {
+  return url
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+export function buildTelegramHtmlMessage(
+  title: string,
+  message: string,
+  options: TelegramNotificationOptions = {}
+): string {
+  const header = `<b>${escapeTelegramHtml(title)}</b>`;
+  const body = escapeTelegramHtml(message);
+  const rawLink = options.linkUrl?.trim();
+  if (rawLink && isSafeExternalUrl(rawLink).safe) {
+    const label = escapeTelegramHtml(options.linkLabel || 'Open Job Posting');
+    return `${header}\n\n${body}\n\n<a href="${escapeTelegramHref(rawLink)}">${label}</a>`;
+  }
+  return `${header}\n\n${body}`;
+}
+
 /**
- * Dispatches a real Telegram Bot API alert when TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are configured.
+ * Dispatches a real Telegram Bot API alert using HTML parse mode so URLs with
+ * underscores or special query parameters are never mangled by Markdown parsing.
  */
 export async function dispatchTelegramNotification(
   title: string,
-  message: string
-): Promise<{ sentLive: boolean; response?: any }> {
+  message: string,
+  options: TelegramNotificationOptions = {}
+): Promise<{ sentLive: boolean; response?: any; error?: string }> {
   const token = process.env.TELEGRAM_BOT_TOKEN;
-  const chatId = process.env.TELEGRAM_CHAT_ID;
+  const chatId = options.chatId || process.env.TELEGRAM_CHAT_ID;
   if (!token || !chatId || token.trim() === '' || chatId.trim() === '') {
     return { sentLive: false };
   }
 
   try {
     const url = `https://api.telegram.org/bot${token.trim()}/sendMessage`;
+    const text = buildTelegramHtmlMessage(title, message, options);
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         chat_id: chatId.trim(),
-        text: `*${title}*\n\n${message}`,
-        parse_mode: 'Markdown',
+        text,
+        parse_mode: 'HTML',
       }),
     });
     if (res.ok) {
       const json = await res.json();
       return { sentLive: true, response: json };
     }
-    return { sentLive: false };
-  } catch {
-    return { sentLive: false };
+    return { sentLive: false, error: `Telegram HTTP ${res.status}` };
+  } catch (err: any) {
+    return { sentLive: false, error: err?.message || 'Telegram request failed' };
   }
 }

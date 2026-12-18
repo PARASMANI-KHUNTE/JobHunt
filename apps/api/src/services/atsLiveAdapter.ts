@@ -1,4 +1,4 @@
-import { isSafeExternalUrl, safeFetch, sanitizeUntrustedText } from './coreEngine.ts';
+import { isSafeExternalUrl, resolveSafeJobUrl, safeFetch, sanitizeUntrustedText } from './coreEngine.ts';
 
 export interface LiveFetchedJob {
   external_id: string;
@@ -204,7 +204,7 @@ export function extractJsonLdJobPostings(
       experience_min: exp.min,
       experience_max: exp.max,
       posted_at: p.datePosted || null,
-      apply_url: p.url || sourceUrl,
+      apply_url: resolveSafeJobUrl(p.url, sourceUrl) || resolveSafeJobUrl(sourceUrl),
       source_url: sourceUrl,
       raw_data: {
         live_source: 'JSON_LD_JOB_POSTING',
@@ -326,7 +326,7 @@ export async function fetchLiveJobsFromAts(
           experience_min: exp.min,
           experience_max: exp.max,
           posted_at: j.first_published || j.updated_at || null,
-          apply_url: j.absolute_url || null,
+          apply_url: resolveSafeJobUrl(j.absolute_url, 'https://boards.greenhouse.io'),
           source_url: sourceUrl,
           raw_data: {
             requisition_id: j.requisition_id || null,
@@ -378,7 +378,7 @@ export async function fetchLiveJobsFromAts(
           experience_min: exp.min,
           experience_max: exp.max,
           posted_at: j.publishedAt || null,
-          apply_url: j.jobUrl || j.applyUrl || null,
+          apply_url: resolveSafeJobUrl(j.jobUrl || j.applyUrl, 'https://jobs.ashbyhq.com'),
           source_url: sourceUrl,
           raw_data: {
             department: j.department || null,
@@ -425,7 +425,7 @@ export async function fetchLiveJobsFromAts(
           experience_min: exp.min,
           experience_max: exp.max,
           posted_at: j.createdAt ? new Date(j.createdAt).toISOString() : null,
-          apply_url: j.hostedUrl || j.applyUrl || null,
+          apply_url: resolveSafeJobUrl(j.hostedUrl || j.applyUrl, 'https://jobs.lever.co'),
           source_url: sourceUrl,
           raw_data: {
             commitment: j.categories?.commitment || null,
@@ -488,12 +488,14 @@ export async function fetchLiveJobsFromAts(
         const locName = formatWorkableLocation(j.location);
         const exp = inferExperienceRange(sanitized, String(j.title || ''));
         const jobId = j.shortcode || j.id;
-        const applyUrl =
+        const applyUrl = resolveSafeJobUrl(
           j.url ||
-          j.applyUrl ||
-          (accountSlug && j.shortcode
-            ? `https://apply.workable.com/${accountSlug}/j/${j.shortcode}/`
-            : null);
+            j.applyUrl ||
+            (accountSlug && j.shortcode
+              ? `https://apply.workable.com/${accountSlug}/j/${j.shortcode}/`
+              : null),
+          'https://apply.workable.com'
+        );
 
         return {
           external_id: `workable-${jobId}`,

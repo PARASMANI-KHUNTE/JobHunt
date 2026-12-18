@@ -236,6 +236,27 @@ export function isSafeExternalUrl(rawUrl: string): { safe: boolean; reason?: str
   }
 }
 
+/**
+ * Resolves a raw/relative external URL against an optional base URL and
+ * ensures it passes SSRF validation before persistence or notification.
+ */
+export function resolveSafeJobUrl(
+  rawUrl: string | null | undefined,
+  baseUrl?: string | null
+): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed === '#') return null;
+  try {
+    const resolved = baseUrl
+      ? new URL(trimmed, baseUrl).toString()
+      : new URL(trimmed).toString();
+    return isSafeExternalUrl(resolved).safe ? resolved : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function safeFetch(
   rawUrl: string,
   init: RequestInit = {},

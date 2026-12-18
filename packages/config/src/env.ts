@@ -12,6 +12,9 @@ export const EnvSchema = z.object({
   GEMINI_API_KEY: z.string().optional(),
   TELEGRAM_BOT_TOKEN: z.string().optional(),
   TELEGRAM_CHAT_ID: z.string().optional(),
+  AUTO_DISCOVERY_ENABLED: z.string().optional(),
+  AUTO_DISCOVERY_INTERVAL_MINUTES: z.coerce.number().min(1).default(15),
+  AUTO_DISCOVERY_STARTUP_DELAY_SECONDS: z.coerce.number().min(0).default(5),
 }).refine(
   (data) => {
     if (data.NODE_ENV === 'production') {
