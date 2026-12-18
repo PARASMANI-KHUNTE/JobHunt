@@ -141,6 +141,20 @@ class TestAgentsPipeline(unittest.TestCase):
         res_low = evaluate_job_contract(job_eur_low, ["Python"], prefs_inr)
         self.assertFalse(res_low["hard_filters"]["salary_eligible"])
 
+    def test_legacy_sentinel_maximum_experience_does_not_allow_senior_jobs(self):
+        job_4yr = {
+            "id": "job-6",
+            "title": "AI Assisted Developer",
+            "description": "Python TypeScript Node.js React",
+            "work_mode": "ONSITE",
+            "experience_min": 4.0,
+            "salary_max": 800000,
+            "salary_currency": "INR",
+        }
+        res = evaluate_job_contract(job_4yr, ["Python", "TypeScript", "Node.js", "React"], {"maximum_experience": 99})
+        self.assertFalse(res["hard_filters"]["experience_eligible"])
+        self.assertEqual(res["decision"], "REJECTED")
+
 
 if __name__ == "__main__":
     unittest.main()
