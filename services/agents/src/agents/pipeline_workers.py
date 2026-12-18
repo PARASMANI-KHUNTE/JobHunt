@@ -122,7 +122,8 @@ def evaluate_job_contract(
     prefs = preferences or {}
     work_mode = job.get("work_mode", "UNKNOWN")
     remote_only = bool(prefs.get("remote_only", False))
-    max_exp = float(prefs.get("maximum_experience", 2.0))
+    raw_max_exp = float(prefs.get("maximum_experience", 2.0))
+    max_exp = 2.0 if raw_max_exp >= 50.0 else raw_max_exp
     min_salary = float(prefs.get("minimum_salary", 700000.0))
 
     # Unknown work_mode is NEVER treated as REMOTE

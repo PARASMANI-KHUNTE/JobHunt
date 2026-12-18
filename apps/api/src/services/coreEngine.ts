@@ -536,21 +536,40 @@ export function evaluateJobAgainstProfile(
   const prefsRaw: any = profile.preferences || {};
   const rawCurrency = String(prefsRaw.salary_currency || 'INR').toUpperCase();
   const salaryCurrency = ['INR', 'USD', 'EUR', 'GBP'].includes(rawCurrency) ? rawCurrency : 'INR';
+  const profileExp = Math.max(0, Number(profile.experience_years) || 0);
+  const rawMaxExp = Number(prefsRaw.maximum_experience);
+  const hasExplicitExpCap =
+    Number.isFinite(rawMaxExp) && rawMaxExp >= 0 && rawMaxExp < 50;
+  const defaultCapFromProfile = profileExp > 0 ? Math.min(profileExp + 0.5, profileExp * 1.5) : 1;
+
   const prefs = {
     target_roles: Array.isArray(prefsRaw.target_roles) ? prefsRaw.target_roles.map((v: any) => String(v)) : [],
     geographies: Array.isArray(prefsRaw.geographies) ? prefsRaw.geographies.map((v: any) => String(v)) : [],
     remote_only: Boolean(prefsRaw.remote_only),
     minimum_salary: Number.isFinite(Number(prefsRaw.minimum_salary)) ? Number(prefsRaw.minimum_salary) : 0,
     salary_currency: salaryCurrency,
-    maximum_experience: Number.isFinite(Number(prefsRaw.maximum_experience)) ? Number(prefsRaw.maximum_experience) : 99,
+    maximum_experience: hasExplicitExpCap ? rawMaxExp : defaultCapFromProfile,
   };
 
   // 1. Work mode compatibility: unknown remote policy is not equivalent to remote.
   const workModeEligible = prefs.remote_only ? job.work_mode === 'REMOTE' : true;
 
   // 2. Experience compatibility.
-  const maxAllowedExp = Math.max(Number(profile.experience_years) || 0, prefs.maximum_experience);
-  const experienceEligible = job.experience_min === null || job.experience_min <= maxAllowedExp;
+  // Also scan description/title when job.experience_min is missing so "4+ years"
+  // listings never slip through as null.
+  let effectiveJobExpMin = job.experience_min;
+  if (effectiveJobExpMin === null) {
+    const expMatch =
+      cleanDesc.match(/experience\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*(?:\+|to|-|–)?\s*(?:\d+(?:\.\d+)?)?\s*(?:years?|yrs?)/i) ||
+      cleanDesc.match(/(\d+(?:\.\d+)?)\s*(?:\+|to|-|–)\s*(?:\d+(?:\.\d+)?)?\s*(?:years?|yrs?)(?:\s+of)?(?:\s+[a-z/]+){0,3}\s+experience/i);
+    if (expMatch) {
+      const parsedMin = Number(expMatch[1]);
+      if (Number.isFinite(parsedMin)) effectiveJobExpMin = parsedMin;
+    }
+  }
+  const maxAllowedExp = Math.max(profileExp, prefs.maximum_experience);
+  const experienceEligible =
+    effectiveJobExpMin === null || effectiveJobExpMin <= maxAllowedExp;
 
   // 3. Location / geography eligibility.
   const isTargetCountry =
@@ -637,13 +656,13 @@ export function evaluateJobAgainstProfile(
 
   // 3. Experience compatibility (0–15)
   let experienceScore = 12;
-  if (job.experience_min !== null) {
-    if (job.experience_min <= profile.experience_years) {
+  if (effectiveJobExpMin !== null) {
+    if (effectiveJobExpMin <= profileExp) {
       experienceScore = 15;
-    } else if (job.experience_min <= maxAllowedExp) {
+    } else if (effectiveJobExpMin <= maxAllowedExp) {
       experienceScore = 13;
     } else {
-      experienceScore = Math.max(0, 15 - Math.round((job.experience_min - maxAllowedExp) * 5));
+      experienceScore = Math.max(0, 15 - Math.round((effectiveJobExpMin - maxAllowedExp) * 5));
     }
   }
 
@@ -715,7 +734,7 @@ export function evaluateJobAgainstProfile(
 
   const failedReasons: string[] = [];
   if (!workModeEligible) failedReasons.push(`work mode (${job.work_mode}) does not satisfy remote-only requirement`);
-  if (!experienceEligible) failedReasons.push(`minimum experience (${job.experience_min} yrs) exceeds target threshold (${maxAllowedExp} yrs)`);
+  if (!experienceEligible) failedReasons.push(`minimum experience (${effectiveJobExpMin} yrs) exceeds target threshold (${maxAllowedExp} yrs)`);
   if (!locationEligible) failedReasons.push(`location (${job.location}) restricts international applicants`);
   if (!roleEligible) failedReasons.push(`title (${job.title}) outside target engineering roles`);
   if (!salaryEligible) failedReasons.push(`disclosed compensation below target threshold`);

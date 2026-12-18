@@ -24,6 +24,7 @@ import {
   extractHtmlCareerJobLinks,
   extractJsonLdJobPostings,
   fetchLiveJobsFromAts,
+  inferExperienceRange,
   normalizeEmploymentType,
 } from './services/atsLiveAdapter.ts';
 import { parseFundingRssXml } from './services/fundingFeedAdapter.ts';
@@ -1144,4 +1145,160 @@ test('Phase 15: Indian Govt & Private portal directory, RSS/HTML extractors, Cut
   } finally {
     server.close();
   }
+});
+
+test('Phase 16: Experience hard-filter rejects 4+ yr Cutshort jobs for 1-yr candidate and fixes remote_not_okay', () => {
+  // 1. inferExperienceRange parses multi-word phrasing like "4+ years of software development experience"
+  assert.deepEqual(
+    inferExperienceRange('Requirements: 4+ years of software development experience.', 'AI Assisted Developer'),
+    { min: 4, max: 6 }
+  );
+  assert.deepEqual(
+    inferExperienceRange('Experience: 4+ Years. Location: Jaipur (Work From Office)', 'AI Assisted Developer'),
+    { min: 4, max: 6 }
+  );
+
+  // 2. Cutshort remote_not_okay -> ONSITE, expRange extracted, jobFactSummary not [object Object]
+  const cutshortHtml = `<html><body><script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+    props: {
+      pageProps: {
+        dehydratedState: {
+          queries: [
+            {
+              state: {
+                data: {
+                  data: {
+                    pageData: {
+                      jobs: [
+                        {
+                          _id: 'kdk-ai-dev',
+                          publicUrl: 'https://cutshort.io/job/ai-assisted-dev-kdk',
+                          headline: 'AI Assisted Developer',
+                          allSkills: ['TypeScript', 'React', 'Node.js', 'Python', 'FastAPI'],
+                          salaryRange: { currency: 'INR', min: 600000, max: 800000 },
+                          expRange: { min: 4, max: 6 },
+                          locations: ['Jaipur'],
+                          remoteType: 'remote_not_okay',
+                          jobFactSummary: {
+                            experience: '4 - 6 years',
+                            salary: '₹6L - ₹8L / yr',
+                            postedDate: '2026-12-11T10:00:00.000Z',
+                          },
+                          sanitizedComment: '<p>4+ years of software development experience required.</p>',
+                          companyDetails: { name: 'KDK Software', links: { website: 'https://kdksoftware.com' } },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+          ],
+        },
+      },
+    },
+  })}</script></body></html>`;
+
+  const parsed = parseCutshortJobsFromHtml(cutshortHtml, 'https://cutshort.io/jobs/backend-developer-jobs', 5);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].job.work_mode, 'ONSITE');
+  assert.equal(parsed[0].job.experience_min, 4);
+  assert.equal(parsed[0].job.experience_max, 6);
+  assert.equal(parsed[0].job.description.includes('[object Object]'), false);
+
+  // 3. Candidate with 1 year internship experience (even with legacy maximum_experience: 99) must REJECT 4+ yr job
+  const store = new JobHuntStore();
+  store.updateProfile(store.defaultUserId, {
+    experience_years: 1,
+    preferences: {
+      target_roles: ['Software Engineer', 'Developer'],
+      geographies: ['IN'],
+      remote_only: false,
+      minimum_salary: 0,
+      salary_currency: 'INR',
+      maximum_experience: 99,
+      telegram_alerts_enabled: false,
+      telegram_chat_id: '',
+    },
+  });
+  const profile = store.getProfile();
+  store.addCandidateSkill(profile.id, 'TypeScript', 'INTERMEDIATE', 1);
+  store.addCandidateSkill(profile.id, 'React', 'INTERMEDIATE', 1);
+  store.addCandidateSkill(profile.id, 'Node.js', 'INTERMEDIATE', 1);
+  store.addCandidateSkill(profile.id, 'Python', 'INTERMEDIATE', 1);
+  const skills = store.getSkills(profile.id);
+
+  const evalResult = evaluateJobAgainstProfile(
+    {
+      id: 'job-kdk-1',
+      company_id: 'comp-kdk',
+      source_id: 'src-cs',
+      external_id: 'cutshort-kdk-ai-dev',
+      title: parsed[0].job.title,
+      normalized_title: 'ai assisted developer',
+      description: parsed[0].job.description,
+      description_hash: 'h1',
+      location: 'Jaipur',
+      country_code: 'IN',
+      work_mode: 'ONSITE',
+      employment_type: 'FULL_TIME',
+      salary_min: 600000,
+      salary_max: 800000,
+      salary_currency: 'INR',
+      experience_min: 4,
+      experience_max: 6,
+      posted_at: null,
+      first_seen_at: new Date().toISOString(),
+      last_seen_at: new Date().toISOString(),
+      last_verified_open_at: new Date().toISOString(),
+      apply_url: parsed[0].job.apply_url,
+      source_url: parsed[0].job.source_url,
+      status: 'ACTIVE',
+      raw_data: {},
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    },
+    profile,
+    skills
+  );
+
+  assert.equal(evalResult.hard_filter_results.experience_eligible, false);
+  assert.equal(evalResult.decision, 'REJECTED');
+
+  // Also ensure description-only "4+ years" when experience_min is null is rejected
+  const evalNullExp = evaluateJobAgainstProfile(
+    {
+      id: 'job-kdk-2',
+      company_id: 'comp-kdk',
+      source_id: 'src-cs',
+      external_id: 'cutshort-kdk-ai-dev-2',
+      title: 'AI Assisted Developer',
+      normalized_title: 'ai assisted developer',
+      description: 'Requirements: 4+ years of software development experience with React and Node.js.',
+      description_hash: 'h2',
+      location: 'Jaipur',
+      country_code: 'IN',
+      work_mode: 'ONSITE',
+      employment_type: 'FULL_TIME',
+      salary_min: 600000,
+      salary_max: 800000,
+      salary_currency: 'INR',
+      experience_min: null,
+      experience_max: null,
+      posted_at: null,
+      first_seen_at: new Date().toISOString(),
+      last_seen_at: new Date().toISOString(),
+      last_verified_open_at: new Date().toISOString(),
+      apply_url: 'https://cutshort.io/job/ai-assisted-dev-kdk',
+      source_url: 'https://cutshort.io/jobs/backend-developer-jobs',
+      status: 'ACTIVE',
+      raw_data: {},
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    },
+    profile,
+    skills
+  );
+  assert.equal(evalNullExp.hard_filter_results.experience_eligible, false);
+  assert.equal(evalNullExp.decision, 'REJECTED');
 });

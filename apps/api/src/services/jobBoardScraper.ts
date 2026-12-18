@@ -57,6 +57,15 @@ function buildCutshortCategoryUrl(query: string): string {
   return `https://cutshort.io/jobs/${slug}-jobs`;
 }
 
+function toFiniteNumber(val: unknown): number | null {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string' && val.trim() !== '') {
+    const parsed = Number(val);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
 export function parseCutshortJobsFromHtml(
   html: string,
   sourceUrl: string,
@@ -91,10 +100,22 @@ export function parseCutshortJobsFromHtml(
     const companyWebsite = resolveSafeJobUrl(j.companyDetails?.links?.website);
     const skillsList = Array.isArray(j.allSkills) ? j.allSkills.join(', ') : '';
     const companySummary = stripHtml(String(j.companyDetails?.sanitizedDescription || j.companyDetails?.description || ''));
+    const factSummaryText =
+      j.jobFactSummary && typeof j.jobFactSummary === 'object'
+        ? [
+            j.jobFactSummary.experience ? `Experience: ${j.jobFactSummary.experience}.` : '',
+            j.jobFactSummary.salary ? `Salary: ${j.jobFactSummary.salary}.` : '',
+          ]
+            .filter(Boolean)
+            .join(' ')
+        : typeof j.jobFactSummary === 'string'
+        ? j.jobFactSummary
+        : '';
+
     const rawDesc = [
       j.sanitizedComment ? stripHtml(String(j.sanitizedComment)) : '',
       skillsList ? `Skills: ${skillsList}.` : '',
-      j.jobFactSummary ? String(j.jobFactSummary) : '',
+      factSummaryText,
       companySummary.slice(0, 800),
     ]
       .filter(Boolean)
@@ -105,18 +126,25 @@ export function parseCutshortJobsFromHtml(
       String(j.locationsText || '').trim() ||
       (Array.isArray(j.locations) && j.locations.length > 0 ? j.locations.join(', ') : 'India');
     const remoteType = String(j.remoteType || '').toLowerCase();
-    const workMode = remoteType.includes('remote')
-      ? 'REMOTE'
+    const isNonRemote =
+      remoteType.includes('not_okay') ||
+      remoteType.includes('onsite') ||
+      remoteType === 'no' ||
+      remoteType === 'office';
+    const workMode = isNonRemote
+      ? 'ONSITE'
       : remoteType.includes('hybrid')
       ? 'HYBRID'
+      : remoteType.includes('remote')
+      ? 'REMOTE'
       : inferWorkMode(loc, sanitized);
 
-    const salMin = Number.isFinite(Number(j.salaryRange?.min)) ? Number(j.salaryRange.min) : null;
-    const salMax = Number.isFinite(Number(j.salaryRange?.max)) ? Number(j.salaryRange.max) : null;
+    const salMin = toFiniteNumber(j.salaryRange?.min);
+    const salMax = toFiniteNumber(j.salaryRange?.max);
     const salCurr = j.salaryRange?.currency ? String(j.salaryRange.currency).toUpperCase() : null;
 
-    const expMin = Number.isFinite(Number(j.expRange?.min)) ? Number(j.expRange.min) : null;
-    const expMax = Number.isFinite(Number(j.expRange?.max)) ? Number(j.expRange.max) : null;
+    const expMin = toFiniteNumber(j.expRange?.min);
+    const expMax = toFiniteNumber(j.expRange?.max);
     const inferredExp = expMin === null ? inferExperienceRange(sanitized, title) : null;
 
     discovered.push({
@@ -136,7 +164,10 @@ export function parseCutshortJobsFromHtml(
         salary_currency: salCurr,
         experience_min: expMin ?? inferredExp?.min ?? null,
         experience_max: expMax ?? inferredExp?.max ?? null,
-        posted_at: null,
+        posted_at:
+          typeof j.jobFactSummary?.postedDate === 'string'
+            ? j.jobFactSummary.postedDate
+            : null,
         apply_url: resolveSafeJobUrl(j.publicUrl || j.authApplyUrl, 'https://cutshort.io'),
         source_url: sourceUrl,
         raw_data: {

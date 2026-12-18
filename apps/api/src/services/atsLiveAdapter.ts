@@ -69,11 +69,21 @@ export function inferCountryCode(locationText: string): string | null {
 
 export function inferExperienceRange(description: string, title: string): { min: number | null; max: number | null } {
   const titleLower = title.toLowerCase();
-  const match = description.match(/(\d+)\s*(?:\+|to|-|–)\s*(\d+)?\s*years?\s+of\s+experience/i);
-  if (match) {
-    const min = Number(match[1]);
-    const max = match[2] ? Number(match[2]) : min + 2;
-    return { min, max };
+  const patterns = [
+    /experience\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*(?:\+|to|-|–)?\s*(\d+(?:\.\d+)?)?\s*(?:years?|yrs?)/i,
+    /(\d+(?:\.\d+)?)\s*(?:\+|to|-|–)\s*(\d+(?:\.\d+)?)?\s*(?:years?|yrs?)(?:\s+of)?(?:\s+[a-z/]+){0,3}\s+experience/i,
+    /(?:minimum|min\.?|at\s+least)\s+(\d+(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)/i,
+    /(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*(?:years?|yrs?)\b/i,
+  ];
+  for (const re of patterns) {
+    const match = description.match(re);
+    if (match) {
+      const min = Number(match[1]);
+      const max = match[2] ? Number(match[2]) : min + 2;
+      if (Number.isFinite(min)) {
+        return { min, max: Number.isFinite(max) ? max : min + 2 };
+      }
+    }
   }
   if (titleLower.includes('staff') || titleLower.includes('principal') || titleLower.includes('lead')) {
     return { min: 6, max: 10 };
@@ -81,7 +91,7 @@ export function inferExperienceRange(description: string, title: string): { min:
   if (titleLower.includes('senior') || titleLower.includes('sr.')) {
     return { min: 4, max: 7 };
   }
-  if (titleLower.includes('junior') || titleLower.includes('associate') || titleLower.includes(' i ') || titleLower.endsWith(' i')) {
+  if (titleLower.includes('junior') || titleLower.includes('associate') || titleLower.includes('intern') || titleLower.includes('fresher') || titleLower.includes(' i ') || titleLower.endsWith(' i')) {
     return { min: 0, max: 2 };
   }
   return { min: 1, max: 2 };

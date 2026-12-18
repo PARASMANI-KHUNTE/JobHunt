@@ -144,7 +144,7 @@ export class JobHuntStore {
           remote_only: false,
           minimum_salary: 0,
           salary_currency: 'INR',
-          maximum_experience: 99,
+          maximum_experience: 2,
           telegram_alerts_enabled: false,
           telegram_chat_id: '',
         },
@@ -181,7 +181,18 @@ export class JobHuntStore {
 
     const mergedPreferences = updates.preferences
       ? { ...existing.preferences, ...updates.preferences }
-      : existing.preferences;
+      : { ...existing.preferences };
+
+    if (
+      updates.experience_years !== undefined &&
+      updates.preferences?.maximum_experience === undefined &&
+      (mergedPreferences.maximum_experience === undefined || mergedPreferences.maximum_experience >= 50)
+    ) {
+      mergedPreferences.maximum_experience = Math.max(
+        1,
+        Math.ceil((Number(updates.experience_years) || 0) + 0.5)
+      );
+    }
 
     let hasChanges = Boolean(options.forceBumpVersion);
     if (!hasChanges) {
