@@ -988,8 +988,7 @@ test('Phase 15: Indian Govt & Private portal directory, RSS/HTML extractors, Cut
     education: [
       {
         institution: 'NIT Raipur',
-        degree: 'B.Tech',
-        field_of_study: 'Computer Science',
+        degree: 'B.Tech Computer Science',
         year: '2024',
       },
     ],

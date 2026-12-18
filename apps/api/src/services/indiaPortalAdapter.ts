@@ -517,7 +517,7 @@ function getCandidateQualifications(profile?: CandidateProfileRecord | null): {
 } {
   if (!profile) return { known: false, codes: new Set() };
   const eduText = (profile.education || [])
-    .map((e) => `${e.degree || ''} ${e.field_of_study || ''} ${e.institution || ''}`)
+    .map((e) => `${e.degree || ''} ${e.institution || ''}`)
     .join(' ');
   const combined = `${eduText} ${profile.headline || ''} ${profile.summary || ''} ${profile.resume_text || ''}`;
 
